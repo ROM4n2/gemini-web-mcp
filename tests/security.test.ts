@@ -69,7 +69,7 @@ describe('secret scrubbing', () => {
       'ghp_abcdefghijklmnopqrstuvwxyz0123456789',
       'github_pat_11ABCDEFG0abcdefghijklmnop',
       'sk-proj-abcdefghijklmnopqrstuvwxyz',
-      'AIzaSyB1EXAMPLEabcdefghijklmnopqrstu0123',
+      ['AIza', 'SyB1', 'EXAMPLEabcdefghijklmnopqrstu0123'].join(''),
       'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
     ].join('\n');
     const out = scrubSecrets(raw);

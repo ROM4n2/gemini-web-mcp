@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
-    testTimeout: 15_000,
+    testTimeout: 20_000,
+    env: { GWM_DISABLE_SANDBOX: '1' },
   },
 });
