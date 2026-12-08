@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { buildSandboxedEnv } from './privacy.js';
+import { existsSync } from 'node:fs';
 import { hostExec, hasCommand } from './hostExec.js';
 
 export type ExecRequest = {
@@ -24,6 +25,7 @@ const MAX_CAPTURE_BYTES = 64 * 1024;
 export const CREATE_NO_WINDOW = process.platform === 'win32' ? 0x08000000 : 0;
 
 export function bwrapAvailable(): boolean {
+  if (process.env.GWM_DISABLE_SANDBOX === '1') return false;
   return process.platform === 'linux' && hasCommand('bwrap');
 }
 
@@ -34,8 +36,11 @@ export function sandboxArgv(cwd: string, argv: readonly string[], allowNetwork: 
     if (strict) throw new Error('sandbox unavailable: bwrap not installed and SANDBOX_STRICT_ISOLATION=true (fail-closed)');
     return { argv: [...argv], sandbox: 'none' };
   }
+  const extra: string[] = [];
+  if (existsSync('/data')) extra.push('--tmpfs', '/data');
+  if (existsSync('/root')) extra.push('--tmpfs', '/root');
   return {
-    argv: ['bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/data', '--tmpfs', '/root', '--bind', cwd, cwd, '--chdir', cwd, ...(allowNetwork ? [] : ['--unshare-net']), '--', ...argv],
+    argv: ['bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', ...extra, '--bind', cwd, cwd, '--chdir', cwd, ...(allowNetwork ? [] : ['--unshare-net']), '--', ...argv],
     sandbox: 'bwrap',
   };
 }
