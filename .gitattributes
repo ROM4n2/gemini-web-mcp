@@ -1,0 +1,6 @@
+# 纯 LF 换行（全仓库）
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary

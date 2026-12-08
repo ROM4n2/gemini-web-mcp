@@ -1,0 +1,16 @@
+# 依赖与构建
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# 运行时数据与密钥
+.env
+.env.*
+!.env.example
+data/
+logs/
+*.log
+
+# 私有机密工作态（DFS）
+.dfs/
