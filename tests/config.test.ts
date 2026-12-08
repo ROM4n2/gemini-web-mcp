@@ -34,3 +34,7 @@ it('rejects a non-https public domain in production', () => {
 it('requires a token budget sized secret', () => {
   expect(() => loadConfig({ ...base, OAUTH_SIGNING_SECRET: 'short' } as any)).toThrow(ConfigError);
 });
+it('requires ADMIN_PASSWORD_HASH in production (fail-closed)', () => {
+  expect(() => loadConfig({ ...base, NODE_ENV: 'production' } as any)).toThrow(ConfigError);
+  expect(() => loadConfig({ ...base, NODE_ENV: 'production', ADMIN_PASSWORD_HASH: 'sha256:' + 'a'.repeat(64) } as any)).not.toThrow();
+});

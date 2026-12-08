@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolDefinition } from './index.js';
 import { textTool } from './index.js';
-import { assertBranchAllowlist } from '../../core/protect.js';
+import { assertBranchAllowlist, scanDiffForSecrets } from '../../core/protect.js';
+import { git } from '../../core/execRunner.js';
 import { resolveSafeWorkspacePath } from '../../core/workspaceLock.js';
 import { applyEdits } from '../../core/applyEdits.js';
 import { createCheckpoint, rollbackTo } from '../../core/gitSnapshot.js';
@@ -12,7 +13,7 @@ import { buildSandboxedEnv } from '../../core/privacy.js';
 import { plans } from './stageChange.js';
 
 const input = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('github_pr'), repo: z.string().regex(/^[^/]+\/[^/]+$/), branch: z.string(), base: z.string(), title: z.string().min(3), body: z.string().optional() }),
+  z.object({ action: z.literal('github_pr'), repo: z.string().regex(/^[^/]+\/[^/]+$/), branch: z.string(), base: z.string(), title: z.string().min(3), body: z.string().optional(), workspace: z.string().optional() }),
   z.object({ action: z.literal('github_comment'), repo: z.string().regex(/^[^/]+\/[^/]+$/), number: z.number().int().positive(), body: z.string().min(1) }),
   z.object({ action: z.literal('execute_staged_plan'), plan_id: z.string() }),
   z.object({ action: z.literal('rollback_plan'), plan_id: z.string() }),
@@ -29,8 +30,13 @@ export const publishChangesTool: ToolDefinition = {
     const args = raw as z.infer<typeof input>;
     const ghEnv = { ...buildSandboxedEnv(ctx.env), ...(ctx.env.GH_TOKEN ? { GH_TOKEN: ctx.env.GH_TOKEN, GITHUB_TOKEN: ctx.env.GH_TOKEN } : {}) };
     if (args.action === 'github_pr') {
-      assertBranchAllowlist(args.base, ctx.protectedBranches);
+      assertBranchAllowlist(args.branch, ctx.protectedBranches);
       if (args.branch === args.base) return textTool('branch and base must differ', true);
+      if (args.workspace) {
+        const ws = resolveSafeWorkspacePath(args.workspace, '.', { workspacesRoot: ctx.workspacesRoot });
+        const diff = await git(ws, ['diff', `${args.base}...${args.branch}`]);
+        scanDiffForSecrets(diff.stdout);
+      }
       const res = hostExec('gh', ['pr', 'create', '--repo', args.repo, '--head', args.branch, '--base', args.base, '--title', args.title, '--body', args.body ?? args.title, '--draft'], { timeoutMs: 60_000, parentEnv: ghEnv });
       return res.status === 0 ? textTool(`PR created: ${res.stdout.trim()}`) : textTool(`gh pr create failed: ${res.stderr.slice(0, 400)}`, true);
     }
@@ -52,7 +58,12 @@ export const publishChangesTool: ToolDefinition = {
       store.setStatus(plan.id, 'expired');
       return textTool(`plan ${plan.id} expired at ${new Date(plan.expiresAt).toISOString()}`, true);
     }
+    assertBranchAllowlist(plan.branch, ctx.protectedBranches);
     const wsRoot = resolveSafeWorkspacePath(plan.workspace, '.', { workspacesRoot: ctx.workspacesRoot });
+    if (existsSync(join(wsRoot, '.git'))) {
+      const head = (await git(wsRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
+      if (head && head !== plan.branch) return textTool(`branch mismatch: HEAD is '${head}', plan targets '${plan.branch}'`, true);
+    }
     const payload = JSON.parse(plan.payloadJson) as { edits: Array<{ path: string; hunks: Array<{ search: string; replace: string }> }> };
     const checkpoint = existsSync(join(wsRoot, '.git')) ? await createCheckpoint(wsRoot, `plan-${plan.id}`) : undefined;
     let applied = 0;

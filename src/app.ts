@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { createHmac, createHash, timingSafeEqual as tsEqual } from 'node:crypto';
+import { createHmac, createHash, scryptSync, timingSafeEqual as tsEqual } from 'node:crypto';
 import { createMcpServer, createTransport, SERVER_NAME, SERVER_VERSION } from './mcp/server.js';
 import { TOOLS } from './mcp/tools/index.js';
 import type { ToolContext } from './mcp/tools/context.js';
@@ -159,10 +159,10 @@ function verifyAdminPassword(password: string, hash: string): boolean {
     const [, saltHex, keyHex] = hash.split(':');
     if (!saltHex || !keyHex) return false;
     const expected = Buffer.from(keyHex, 'hex');
-    const actual = require('node:crypto').scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
+    const actual = scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
     return tsEqual(expected, actual);
   }
-  return password === hash;
+  return false;
 }
 
 function loginPage(q: Record<string, string | undefined>): string {

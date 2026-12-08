@@ -7,6 +7,7 @@ import { openPlanStore, type PlanStore } from '../../core/plans.js';
 
 const input = z.object({
   workspace: z.string(),
+  branch: z.string().min(1),
   summary: z.string().min(3),
   payload: z.object({ edits: z.array(z.object({ path: z.string(), hunks: z.array(z.object({ search: z.string(), replace: z.string() })).min(1) })).min(1) }),
 });
@@ -27,7 +28,7 @@ export const stageChangeTool: ToolDefinition = {
   handler: async (raw, ctx) => {
     const args = raw as z.infer<typeof input>;
     const id = `plan-${randomUUID().slice(0, 8)}`;
-    const plan = plans(ctx).create({ id, workspace: args.workspace, summary: args.summary, payloadJson: JSON.stringify(args.payload), ttlMs: 900_000 });
+    const plan = plans(ctx).create({ id, workspace: args.workspace, branch: args.branch, summary: args.summary, payloadJson: JSON.stringify(args.payload), ttlMs: 900_000 });
     return textTool(`staged ${plan.id} for workspace ${plan.workspace} (ttl 900s): ${plan.summary}`);
   },
 };

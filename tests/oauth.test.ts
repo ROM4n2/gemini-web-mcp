@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, scryptSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createContext } from '../src/mcp/tools/context.js';
@@ -107,5 +107,16 @@ describe('authorization code + PKCE', () => {
     const bad = await json('/oauth/token', { method: 'POST', body: JSON.stringify({ grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: 'https://gemini.google.com/app', code_verifier: b64url(randomBytes(48)), resource: `${PUBLIC}/mcp` }) });
     expect(bad.status).toBe(400);
     expect((bad.body as any).error).toBe('invalid_grant');
+  });
+});
+describe('admin login formats', () => {
+  it('accepts the documented scrypt: format', async () => {
+    const salt = randomBytes(16).toString('hex');
+    const key = scryptSync('s3cret-pw', Buffer.from(salt, 'hex'), 32).toString('hex');
+    const scryptApp = createApp({ publicDomain: PUBLIC, allowedOrigins: ['https://gemini.google.com'], adminPasswordHash: `scrypt:${salt}:${key}`, signingSecret: 's'.repeat(40), ctx });
+    const ok = await scryptApp.request('/admin/login', { method: 'POST', body: JSON.stringify({ password: 's3cret-pw' }) });
+    expect(ok.status).toBe(200);
+    const bad = await scryptApp.request('/admin/login', { method: 'POST', body: JSON.stringify({ password: 'wrong' }) });
+    expect(bad.status).toBe(401);
   });
 });

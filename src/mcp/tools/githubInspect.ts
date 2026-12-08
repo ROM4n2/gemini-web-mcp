@@ -2,7 +2,6 @@ import { z } from 'zod';
 import type { ToolDefinition } from './index.js';
 import { textTool } from './index.js';
 import { hostExec } from '../../core/hostExec.js';
-import { buildSandboxedEnv } from '../../core/privacy.js';
 import { wrapUntrustedData } from '../../core/untrusted.js';
 
 const input = z.object({
@@ -21,7 +20,7 @@ export const githubInspectTool: ToolDefinition = {
   input,
   handler: async (raw, ctx) => {
     const args = raw as z.infer<typeof input>;
-    const ghEnv = { ...buildSandboxedEnv(ctx.env), ...(ctx.env.GH_TOKEN ? { GH_TOKEN: ctx.env.GH_TOKEN, GITHUB_TOKEN: ctx.env.GH_TOKEN } : {}) };
+    const extraEnv = ctx.env.GH_TOKEN ? { GH_TOKEN: ctx.env.GH_TOKEN, GITHUB_TOKEN: ctx.env.GH_TOKEN } : {};
     let argv: string[];
     if (args.mode === 'pr') {
       if (!args.number) return textTool('mode=pr requires number', true);
@@ -34,7 +33,7 @@ export const githubInspectTool: ToolDefinition = {
         ? ['run', 'view', String(args.run_id), '--repo', args.repo, '--log-failed']
         : ['run', 'list', '--repo', args.repo, '--status', 'failure', '--limit', '10'];
     }
-    const res = hostExec('gh', argv, { timeoutMs: 45_000, parentEnv: ghEnv });
+    const res = hostExec('gh', argv, { timeoutMs: 45_000, parentEnv: ctx.env, extraEnv });
     if (res.status !== 0) return textTool(`gh failed (${res.status}): ${res.stderr.slice(0, 500)}`, true);
     return textTool(wrapUntrustedData(`github:${args.mode}:${args.repo}`, res.stdout));
   },

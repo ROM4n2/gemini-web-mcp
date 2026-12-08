@@ -23,7 +23,7 @@ afterAll(() => { try { rmSync(root, { recursive: true, force: true }); } catch {
 
 describe('stage -> execute -> rollback (R6)', () => {
   it('executes a staged plan and rolls it back', async () => {
-    const staged = await callTool('stage_change', { workspace: 'demo', summary: 'bump v', payload: { edits: [{ path: 'm.ts', hunks: [{ search: 'v = 1', replace: 'v = 2' }] }] } }, ctx);
+    const staged = await callTool('stage_change', { workspace: 'demo', branch: 'feat/x', summary: 'bump v', payload: { edits: [{ path: 'm.ts', hunks: [{ search: 'v = 1', replace: 'v = 2' }] }] } }, ctx);
     expect(staged.isError).toBeFalsy();
     const planId = /staged (plan-[0-9a-f]+)/.exec(staged.content[0]!.text)?.[1]!;
     expect(planId).toMatch(/^plan-/);
@@ -38,9 +38,22 @@ describe('stage -> execute -> rollback (R6)', () => {
     const res = await callTool('publish_changes', { action: 'execute_staged_plan', plan_id: 'plan-deadbeef' }, ctx);
     expect(res.isError).toBe(true);
   });
-  it('blocks a PR onto a protected base', async () => {
-    const res = await callTool('publish_changes', { action: 'github_pr', repo: 'o/r', branch: 'feat/x', base: 'main', title: 'fix thing' }, ctx);
+  it('blocks a PR whose HEAD branch is protected', async () => {
+    const res = await callTool('publish_changes', { action: 'github_pr', repo: 'o/r', branch: 'main', base: 'dev', title: 'fix thing' }, ctx);
     expect(res.isError).toBe(true);
     expect(res.content[0]!.text).toContain('protected');
+  });
+
+  it('allows base=main for a feature head (checked against gh, not blocked locally)', async () => {
+    const res = await callTool('publish_changes', { action: 'github_pr', repo: 'o/r', branch: 'feat/x', base: 'main', title: 'fix thing' }, ctx);
+    expect(res.content[0]!.text).not.toContain('protected');
+  });
+
+  it('refuses to execute a plan on a protected or mismatched branch', async () => {
+    const staged = await callTool('stage_change', { workspace: 'demo', branch: 'main', summary: 'evil', payload: { edits: [{ path: 'm.ts', hunks: [{ search: 'v = 1', replace: 'v = 9' }] }] } }, ctx);
+    const planId = /staged (plan-[0-9a-f]+)/.exec(staged.content[0]!.text)?.[1]!;
+    const exec = await callTool('publish_changes', { action: 'execute_staged_plan', plan_id: planId }, ctx);
+    expect(exec.isError).toBe(true);
+    expect(exec.content[0]!.text).toContain('protected');
   });
 });

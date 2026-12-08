@@ -44,6 +44,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   assertNoOverlap(dataDir, workspacesDir, 'DATA_DIR');
   assertNoOverlap(artifactsDir, workspacesDir, 'ARTIFACTS_DIR');
 
+  const production = (env.NODE_ENV ?? '') === 'production';
+  const adminPasswordHash = (env.ADMIN_PASSWORD_HASH ?? '').trim();
+  if (production && adminPasswordHash.length === 0) {
+    throw new ConfigError('ADMIN_PASSWORD_HASH is required in production (admin login is the OAuth consent gate)');
+  }
+
   const port = toInt(env.PORT, 8787);
   if (port <= 0 || port > 65535) throw new ConfigError('PORT is out of range');
 
@@ -59,7 +65,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     workspacesDir,
     artifactsDir,
     oauthSigningSecret: signingSecret,
-    adminPasswordHash: (env.ADMIN_PASSWORD_HASH ?? '').trim(),
+    adminPasswordHash,
     ghToken: (env.GH_TOKEN ?? '').trim(),
     allowedOrigins,
     execSyncBudgetMs: clamp(toInt(env.EXEC_SYNC_BUDGET_MS, 12_000), 500, 15_000),

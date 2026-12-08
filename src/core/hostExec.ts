@@ -18,10 +18,11 @@ export function hostExec(command: string, args: readonly string[], options: {
   readonly cwd?: string;
   readonly timeoutMs?: number;
   readonly parentEnv?: Record<string, string | undefined>;
+  readonly extraEnv?: Record<string, string>;
 } = {}): RawResult {
   const base = {
     cwd: options.cwd,
-    env: buildSandboxedEnv(options.parentEnv ?? process.env),
+    env: { ...buildSandboxedEnv(options.parentEnv ?? process.env), ...(options.extraEnv ?? {}) },
     encoding: 'utf8' as const,
     shell: false,
     windowsHide: true,

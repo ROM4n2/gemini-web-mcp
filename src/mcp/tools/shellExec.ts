@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ToolDefinition } from './index.js';
 import { textTool } from './index.js';
 import { resolveSafeWorkspacePath } from '../../core/workspaceLock.js';
-import { runCommand } from '../../core/execRunner.js';
 import { buildSandboxedEnv } from '../../core/privacy.js';
+import { bwrapAvailable } from '../../core/execRunner.js';
 import { openJobStore, type JobStore } from '../../core/jobs.js';
 
 const input = z.discriminatedUnion('mode', [
@@ -22,36 +22,53 @@ function jobs(ctx: { env: Record<string, string | undefined> }): JobStore {
   return store;
 }
 
-const clip = (text: string, max = 4000): string => (text.length > max ? `${text.slice(0, max)}\n…[truncated]` : text);
-
 const WRAPPER = [
   "const{spawn}=require('child_process');const fs=require('fs');",
-  "const[out,done,cwd,...cmd]=process.argv.slice(1);",
+  "const[out,done,specJson]=process.argv.slice(1);",
+  "const spec=JSON.parse(specJson);",
   "const fd=fs.openSync(out,'a');",
-  "const env=JSON.parse(process.env.GWM_ENV||'{}');",
-  "const c=spawn(cmd[0],cmd.slice(1),{cwd,stdio:['ignore',fd,fd],env});",
+  "const c=spawn(spec.argv[0],spec.argv.slice(1),{cwd:spec.cwd,stdio:['ignore',fd,fd],env:spec.env});",
   "c.on('exit',code=>{try{fs.writeFileSync(done,String(code??''))}catch{};process.exit(0)});",
 ].join('');
 
-/** Launch a detached command that keeps running after the request returns. */
-function launchDetached(id: string, cwd: string, argv: readonly string[], artifactsDir: string, env: Record<string, string | undefined>): { outputPath: string; donePath: string } {
+/** Wrap argv in bwrap when available; strict mode refuses to run uncovered. */
+function sandboxWrap(cwd: string, argv: readonly string[], allowNetwork: boolean): { argv: string[]; sandbox: 'bwrap' | 'none' } {
+  const strict = process.env.SANDBOX_STRICT_ISOLATION === 'true';
+  if (!bwrapAvailable()) {
+    if (strict) throw new Error('sandbox unavailable: bwrap not installed and SANDBOX_STRICT_ISOLATION=true (fail-closed)');
+    return { argv: [...argv], sandbox: 'none' };
+  }
+  return {
+    argv: ['bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/data', '--bind', cwd, cwd, '--chdir', cwd, ...(allowNetwork ? [] : ['--unshare-net']), '--', ...argv],
+    sandbox: 'bwrap',
+  };
+}
+
+function launch(id: string, cwd: string, argv: readonly string[], artifactsDir: string, env: Record<string, string | undefined>, allowNetwork: boolean): { outputPath: string; donePath: string; sandbox: 'bwrap' | 'none' } {
   mkdirSync(artifactsDir, { recursive: true });
   const outputPath = join(artifactsDir, `${id}.log`);
   const donePath = `${outputPath}.done`;
-  const child = spawn(process.execPath, ['-e', WRAPPER, outputPath, donePath, cwd, ...argv], {
-    detached: true,
-    stdio: 'ignore',
-    env: { ...buildSandboxedEnv(env), GWM_ENV: JSON.stringify(buildSandboxedEnv(env)) },
-    windowsHide: true,
-  });
+  const wrapped = sandboxWrap(cwd, argv, allowNetwork);
+  const spec = JSON.stringify({ argv: wrapped.argv, cwd, env: buildSandboxedEnv(env) });
+  const child = spawn(process.execPath, ['-e', WRAPPER, outputPath, donePath, spec], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
-  return { outputPath, donePath };
+  return { outputPath, donePath, sandbox: wrapped.sandbox };
 }
+
+const readDone = (donePath: string): number | undefined => {
+  if (!existsSync(donePath)) return undefined;
+  const raw = readFileSync(donePath, 'utf8').trim();
+  return raw === '' ? NaN : Number(raw);
+};
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+const clip = (text: string, max = 4000): string => (text.length > max ? `${text.slice(0, max)}\n…[truncated]` : text);
 
 export const shellExecTool: ToolDefinition = {
   name: 'shell_exec',
   title: 'Run a bounded command',
-  description: 'Run one argv command (no shell). Synchronous within the wait budget; on expiry the command is promoted to a detached background job. Network is off unless allow_network and bwrap are available.',
+  description: 'Run one argv command (no shell). The command always starts as a detached process inside the sandbox wrapper; sync mode polls up to wait_ms then hands back the job id while the process keeps running. Network is off unless allow_network and bwrap are available.',
   requiredScope: 'write',
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   input,
@@ -63,11 +80,10 @@ export const shellExecTool: ToolDefinition = {
       const job = db.get(args.job_id);
       if (!job) return textTool(`unknown job: ${args.job_id}`, true);
       if (job.outputPath) {
-        const done = `${job.outputPath}.done`;
-        if (existsSync(done)) {
-          const code = readFileSync(done, 'utf8').trim();
-          const status = code === '0' ? 'succeeded' : 'failed';
-          db.update(job.id, { status, exitCode: Number(code) });
+        const code = readDone(`${job.outputPath}.done`);
+        if (code !== undefined && !Number.isNaN(code)) {
+          const status = code === 0 ? 'succeeded' : 'failed';
+          if (job.status !== status) db.update(job.id, { status, exitCode: code });
           return textTool(`${job.id} ${status} exit=${code}; output: ${job.outputPath}`);
         }
         return textTool(`${job.id} running; output: ${job.outputPath}`);
@@ -77,21 +93,26 @@ export const shellExecTool: ToolDefinition = {
     const wsRoot = resolveSafeWorkspacePath(args.workspace, '.', { workspacesRoot: ctx.workspacesRoot });
     const cwd = args.mode === 'sync' && args.cwd ? resolveSafeWorkspacePath(args.workspace, args.cwd, { workspacesRoot: ctx.workspacesRoot }) : wsRoot;
     const id = `job-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
-    if (args.mode === 'background') {
-      const { outputPath } = launchDetached(id, cwd, args.args, artifactsDir, ctx.env);
-      db.create({ id, workspace: args.workspace, command: args.args.join(' ') });
-      db.update(id, { status: 'running', outputPath });
-      return textTool(`started ${id} (background): ${args.objective}`);
-    }
-    const result = await runCommand({ cwd, command: args.args, timeoutMs: args.wait_ms ?? 12_000, allowNetwork: args.allow_network === true }, ctx.env);
-    const combined = ctx.scrub(`${result.stdout}${result.stderr}`);
-    const sandboxNote = result.sandbox === 'none' ? '\n[sandbox: none — bwrap unavailable on this host; command ran with a scrubbed env only]' : '';
-    if (!result.timedOut) {
-      return textTool(`exit=${result.exitCode ?? '-'}${result.truncated ? ' [output truncated]' : ''}${sandboxNote}\n${clip(combined)}`, result.exitCode !== 0);
-    }
-    const { outputPath } = launchDetached(id, cwd, args.args, artifactsDir, ctx.env);
+    const allowNetwork = args.mode === 'sync' ? args.allow_network === true : false;
+    const launched = launch(id, cwd, args.args, artifactsDir, ctx.env, allowNetwork);
     db.create({ id, workspace: args.workspace, command: args.args.join(' ') });
-    db.update(id, { status: 'promoted', outputPath });
-    return textTool(`promoted ${id} to background (continues running); output: ${outputPath}${sandboxNote}\n${clip(combined, 1200)}`);
+    db.update(id, { status: 'running', outputPath: launched.outputPath });
+    const sandboxNote = launched.sandbox === 'none' ? ' [sandbox: none — bwrap unavailable; env scrubbed only]' : '';
+    if (args.mode === 'background') return textTool(`started ${id} (background)${sandboxNote}: ${args.objective}`);
+    const budget = args.wait_ms ?? 12_000;
+    const deadline = Date.now() + budget;
+    while (Date.now() < deadline) {
+      await sleep(100);
+      const code = readDone(launched.donePath);
+      if (code !== undefined && !Number.isNaN(code)) {
+        const status = code === 0 ? 'succeeded' : 'failed';
+        db.update(id, { status, exitCode: code });
+        const output = ctx.scrub(readFileSync(launched.outputPath, 'utf8'));
+        return textTool(`exit=${code}${sandboxNote}\n${clip(output)}`, code !== 0);
+      }
+    }
+    db.update(id, { status: 'promoted' });
+    const partial = ctx.scrub(existsSync(launched.outputPath) ? readFileSync(launched.outputPath, 'utf8') : '');
+    return textTool(`promoted ${id} (still running — same process, not restarted)${sandboxNote}; output: ${launched.outputPath}\n${clip(partial, 1200)}`);
   },
 };
