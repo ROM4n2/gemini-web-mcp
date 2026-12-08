@@ -1,3 +1,4 @@
+import { hostExec } from './hostExec.js';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
@@ -58,7 +59,9 @@ export function findFiles(root: string, baseCwd: string, matcher: (rel: string) 
   const out: string[] = [];
   const walk = (dir: string): void => {
     if (out.length >= limit) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
       if (entry.name === 'node_modules' || entry.name === '.git') continue;
       const abs = join(dir, entry.name);
       const rel = relative(baseCwd, abs).split(BS).join('/');
@@ -87,3 +90,59 @@ export function existsAndIsFile(absPath: string): boolean {
 export function normalizeNewlines(text: string): string {
   return text.split('\r\n').join(LF).split('\r').join(LF);
 }
+export type SearchOptions = { readonly glob?: string; readonly ignoreCase?: boolean; readonly literal?: boolean; readonly limit?: number };
+export type SearchHit = { readonly path: string; readonly line: number; readonly text: string };
+
+/** Walk-and-match grep. Prefers ripgrep when present; deterministic fallback otherwise. */
+export function searchText(root: string, pattern: string, opts: SearchOptions = {}): SearchHit[] {
+  const limit = opts.limit ?? 100;
+  const rg = tryRipgrep(root, pattern, opts, limit);
+  if (rg) return rg;
+  const matcher = opts.literal
+    ? new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), opts.ignoreCase ? 'i' : '')
+    : new RegExp(pattern, opts.ignoreCase ? 'i' : '');
+  const globRe = opts.glob ? globToRegExp(opts.glob) : undefined;
+  const hits: SearchHit[] = [];
+  for (const rel of findMatches(root, root, () => true, 20_000)) {
+    if (globRe && !globRe.test(rel)) continue;
+    const lines = readFileSync(join(root, rel), 'utf8').split('\r\n').join(LF).split(LF);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (matcher.test(lines[i] ?? '')) {
+        hits.push({ path: rel, line: i + 1, text: (lines[i] ?? '').slice(0, GREP_MAX_LINE_LENGTH) });
+        if (hits.length >= limit) return hits;
+      }
+    }
+  }
+  return hits;
+}
+
+function tryRipgrep(root: string, pattern: string, opts: SearchOptions, limit: number): SearchHit[] | undefined {
+  const args = ['--json', '--no-messages', '--max-count', String(limit)];
+  if (opts.ignoreCase) args.push('-i');
+  if (opts.literal) args.push('-F');
+  if (opts.glob) args.push('-g', opts.glob);
+  args.push('--', pattern, '.');
+  const res = hostExec('rg', args, { cwd: root, timeoutMs: 20_000 });
+  if (res.status !== 0 && res.status !== 1) return undefined;
+  const hits: SearchHit[] = [];
+  for (const line of res.stdout.split(LF)) {
+    if (!line.startsWith('{')) continue;
+    let evt: { type?: string; data?: { path?: { text?: string }; line_number?: number; lines?: { text?: string } } };
+    try { evt = JSON.parse(line); } catch { continue; }
+    if (evt.type !== 'match' || !evt.data) continue;
+    hits.push({
+      path: (evt.data.path?.text ?? '').replace(/^\.\//, ''),
+      line: evt.data.line_number ?? 0,
+      text: (evt.data.lines?.text ?? '').replace(/\r?\n$/, '').slice(0, GREP_MAX_LINE_LENGTH),
+    });
+    if (hits.length >= limit) break;
+  }
+  return hits;
+}
+
+export function findMatches(root: string, baseCwd: string, matcher: (rel: string) => boolean, limit = 1000): string[] {
+  return findFiles(root, baseCwd, matcher, limit);
+}
+
+export { listDirectory as listEntries };
+export { readTextFile as readLines };

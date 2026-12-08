@@ -1,7 +1,11 @@
 import { z } from 'zod';
+import { existsSync, rmSync } from 'node:fs';
 import type { ToolDefinition } from './index.js';
 import { textTool } from './index.js';
 import { assertBranchAllowlist } from '../../core/protect.js';
+import { resolveSafeWorkspacePath } from '../../core/workspaceLock.js';
+import { applyEdits, applyWrite } from '../../core/applyEdits.js';
+import { createCheckpoint } from '../../core/gitSnapshot.js';
 
 const hunk = z.object({ search: z.string().min(1), replace: z.string(), line_hint: z.number().int().optional() });
 
@@ -21,6 +25,27 @@ export const codeEditTool: ToolDefinition = {
   handler: async (raw, ctx) => {
     const args = raw as z.infer<typeof input>;
     assertBranchAllowlist(args.branch, ctx.protectedBranches);
-    return textTool(`${args.action} prepared on ${args.branch}`);
+    const opts = { workspacesRoot: ctx.workspacesRoot };
+    const wsRoot = resolveSafeWorkspacePath(args.workspace, '.', opts);
+    const hasGit = existsSync(`${wsRoot}/.git`);
+    const checkpoint = hasGit ? await createCheckpoint(wsRoot, `before-${args.action}`) : undefined;
+    if (args.action === 'patch') {
+      let touched = 0;
+      for (const edit of args.edits) {
+        const target = resolveSafeWorkspacePath(args.workspace, edit.path, opts);
+        applyEdits(target, edit.hunks.map((h) => ({ oldText: h.search, newText: h.replace })));
+        touched += 1;
+      }
+      return textTool(`patched ${touched} file(s)${checkpoint ? ` (checkpoint ${checkpoint.id})` : ''}`);
+    }
+    if (args.action === 'create_or_overwrite') {
+      const target = resolveSafeWorkspacePath(args.workspace, args.path, opts);
+      applyWrite(target, args.content);
+      return textTool(`wrote ${args.path}${checkpoint ? ` (checkpoint ${checkpoint.id})` : ''}`);
+    }
+    const target = resolveSafeWorkspacePath(args.workspace, args.path, opts);
+    if (!existsSync(target)) return textTool(`no such file: ${args.path}`, true);
+    rmSync(target, { force: true });
+    return textTool(`deleted ${args.path}${checkpoint ? ` (checkpoint ${checkpoint.id})` : ''}`);
   },
 };

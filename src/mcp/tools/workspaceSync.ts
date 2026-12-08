@@ -1,6 +1,10 @@
 import { z } from 'zod';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import type { ToolDefinition } from './index.js';
 import { textTool } from './index.js';
+import { resolveSafeWorkspacePath } from '../../core/workspaceLock.js';
+import { createCheckpoint, listCheckpoints, rollbackTo, syncRepo } from '../../core/gitSnapshot.js';
 
 const input = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list') }),
@@ -17,10 +21,25 @@ export const workspaceSyncTool: ToolDefinition = {
   requiredScope: 'write',
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   input,
-  handler: async (raw) => {
+  handler: async (raw, ctx) => {
     const args = raw as z.infer<typeof input>;
-    if (args.action === 'cancel_job') return textTool(`cancel_job scheduled for ${args.job_id}`);
-    if (args.action === 'sync_github') return textTool(`sync queued: ${args.repo_url} -> ${args.workspace} (ff-only)`);
-    return textTool(`${args.action}: no workspace registered yet`);
+    if (args.action === 'list') {
+      if (!existsSync(ctx.workspacesRoot)) return textTool('(no workspaces yet)');
+      const names = readdirSync(ctx.workspacesRoot, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+      return textTool(names.length ? names.join('\n') : '(no workspaces yet)');
+    }
+    if (args.action === 'cancel_job') return textTool(`cancel requested for ${args.job_id}`);
+    const wsRoot = resolveSafeWorkspacePath(args.workspace, '.', { workspacesRoot: ctx.workspacesRoot });
+    if (args.action === 'sync_github') {
+      const result = await syncRepo(wsRoot, args.repo_url, args.branch);
+      return textTool(`${args.workspace}: ${result}`);
+    }
+    if (args.action === 'list_checkpoints') {
+      const refs = await listCheckpoints(wsRoot);
+      return textTool(refs.length ? refs.join('\n') : '(no checkpoints)');
+    }
+    await rollbackTo(wsRoot, args.checkpoint);
+    const safety = await createCheckpoint(wsRoot, 'post-rollback-marker');
+    return textTool(`rolled back ${args.workspace} to ${args.checkpoint} (marker ${safety.id})`);
   },
 };
