@@ -1,0 +1,31 @@
+name: gemini-web-mcp
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: gemini-web-mcp:local
+    container_name: gemini-web-mcp-gateway
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      PORT: '8787'
+      DATA_DIR: /data
+      ARTIFACTS_DIR: /data/artifacts
+      WORKSPACES_DIR: /workspaces
+    expose:
+      - '8787'
+    volumes:
+      - mcp_data:/data
+      - mcp_workspaces:/workspaces
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ['CMD','node','-e',"fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  mcp_data:
+  mcp_workspaces:
