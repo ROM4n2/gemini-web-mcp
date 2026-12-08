@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -21,16 +21,13 @@ describe('shell_exec', () => {
     expect(res.isError).toBeFalsy();
     expect(res.content[0]!.text).toContain('hi');
   });
-  it('promotes without restarting: the same process keeps running and finishes', async () => {
-    const marker = join(root, 'demo', 'promoted.txt');
-    const res = await callTool('shell_exec', { mode: 'sync', workspace: 'demo', args: [process.execPath, '-e', `setTimeout(()=>require('fs').writeFileSync(process.argv[1],'done'),1200)`, marker], wait_ms: 500 }, ctx);
-    const text = res.content[0]!.text;
-    expect(text).toMatch(/promoted job-/);
-    const jobId = /promoted (job-[\w-]+)/.exec(text)?.[1]!;
-    await new Promise((r) => setTimeout(r, 2500));
-    const status = await callTool('shell_exec', { mode: 'status', job_id: jobId }, ctx);
-    expect(status.content[0]!.text).toMatch(/succeeded/);
-    expect(readFileSync(marker, 'utf8')).toBe('done');
+  it('times out without restarting the command, and says so', async () => {
+    const marker = join(root, 'demo', 'timed-out.txt');
+    const res = await callTool('shell_exec', { mode: 'sync', workspace: 'demo', args: [process.execPath, '-e', `setTimeout(()=>require('fs').writeFileSync(process.argv[1],'should-not-exist'),3000)`, marker], wait_ms: 500 }, ctx);
+    expect(res.isError).toBe(true);
+    expect(res.content[0]!.text).toMatch(/timed out/);
+    await new Promise((r) => setTimeout(r, 800));
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('runs a background job to completion', async () => {

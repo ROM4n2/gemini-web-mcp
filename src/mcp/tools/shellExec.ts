@@ -7,7 +7,7 @@ import type { ToolDefinition } from './index.js';
 import { textTool } from './index.js';
 import { resolveSafeWorkspacePath } from '../../core/workspaceLock.js';
 import { buildSandboxedEnv } from '../../core/privacy.js';
-import { bwrapAvailable } from '../../core/execRunner.js';
+import { bwrapAvailable, runCommand, CREATE_NO_WINDOW } from '../../core/execRunner.js';
 import { openJobStore, type JobStore } from '../../core/jobs.js';
 
 const input = z.discriminatedUnion('mode', [
@@ -50,7 +50,7 @@ function launch(id: string, cwd: string, argv: readonly string[], artifactsDir: 
   const donePath = `${outputPath}.done`;
   const wrapped = sandboxWrap(cwd, argv, allowNetwork);
   const spec = JSON.stringify({ argv: wrapped.argv, cwd, env: buildSandboxedEnv(env) });
-  const child = spawn(process.execPath, ['-e', WRAPPER, outputPath, donePath, spec], { detached: true, stdio: 'ignore', windowsHide: true });
+  const child = spawn(process.execPath, ['-e', WRAPPER, outputPath, donePath, spec], { detached: true, stdio: 'ignore', windowsHide: true, creationFlags: CREATE_NO_WINDOW } as never);
   child.unref();
   return { outputPath, donePath, sandbox: wrapped.sandbox };
 }
@@ -60,8 +60,6 @@ const readDone = (donePath: string): number | undefined => {
   const raw = readFileSync(donePath, 'utf8').trim();
   return raw === '' ? NaN : Number(raw);
 };
-
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 const clip = (text: string, max = 4000): string => (text.length > max ? `${text.slice(0, max)}\n…[truncated]` : text);
 
@@ -93,26 +91,23 @@ export const shellExecTool: ToolDefinition = {
     const wsRoot = resolveSafeWorkspacePath(args.workspace, '.', { workspacesRoot: ctx.workspacesRoot });
     const cwd = args.mode === 'sync' && args.cwd ? resolveSafeWorkspacePath(args.workspace, args.cwd, { workspacesRoot: ctx.workspacesRoot }) : wsRoot;
     const id = `job-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
-    const allowNetwork = args.mode === 'sync' ? args.allow_network === true : false;
-    const launched = launch(id, cwd, args.args, artifactsDir, ctx.env, allowNetwork);
-    db.create({ id, workspace: args.workspace, command: args.args.join(' ') });
-    db.update(id, { status: 'running', outputPath: launched.outputPath });
-    const sandboxNote = launched.sandbox === 'none' ? ' [sandbox: none — bwrap unavailable; env scrubbed only]' : '';
-    if (args.mode === 'background') return textTool(`started ${id} (background)${sandboxNote}: ${args.objective}`);
-    const budget = args.wait_ms ?? 12_000;
-    const deadline = Date.now() + budget;
-    while (Date.now() < deadline) {
-      await sleep(100);
-      const code = readDone(launched.donePath);
-      if (code !== undefined && !Number.isNaN(code)) {
-        const status = code === 0 ? 'succeeded' : 'failed';
-        db.update(id, { status, exitCode: code });
-        const output = ctx.scrub(readFileSync(launched.outputPath, 'utf8'));
-        return textTool(`exit=${code}${sandboxNote}\n${clip(output)}`, code !== 0);
-      }
+    if (args.mode === 'background') {
+      const launched = launch(id, cwd, args.args, artifactsDir, ctx.env, false);
+      db.create({ id, workspace: args.workspace, command: args.args.join(' ') });
+      db.update(id, { status: 'running', outputPath: launched.outputPath });
+      const note = launched.sandbox === 'none' ? ' [sandbox: none — bwrap unavailable; env scrubbed only]' : '';
+      return textTool(`started ${id} (background)${note}: ${args.objective}`);
     }
-    db.update(id, { status: 'promoted' });
-    const partial = ctx.scrub(existsSync(launched.outputPath) ? readFileSync(launched.outputPath, 'utf8') : '');
-    return textTool(`promoted ${id} (still running — same process, not restarted)${sandboxNote}; output: ${launched.outputPath}\n${clip(partial, 1200)}`);
+    // sync: one direct child process, no console window, no wrapper script
+    const result = await runCommand({ cwd, command: args.args, timeoutMs: args.wait_ms ?? 12_000, allowNetwork: args.allow_network === true }, ctx.env);
+    const output = ctx.scrub(`${result.stdout}${result.stderr}`);
+    const note = result.sandbox === 'none' ? ' [sandbox: none — bwrap unavailable; env scrubbed only]' : '';
+    const tail = `${result.truncated ? ' [output truncated]' : ''}`;
+    return textTool(
+      result.timedOut
+        ? `timed out after ${args.wait_ms ?? 12_000}ms (process killed; use background mode for long work)${note}\n${clip(output, 1500)}`
+        : `exit=${result.exitCode ?? '-'}${tail}${note}\n${clip(output)}`,
+      result.timedOut || result.exitCode !== 0,
+    );
   },
 };

@@ -20,6 +20,8 @@ export type ExecResult = {
 };
 
 const MAX_CAPTURE_BYTES = 64 * 1024;
+/** Windows: never pop a console window for child processes. */
+export const CREATE_NO_WINDOW = process.platform === 'win32' ? 0x08000000 : 0;
 
 export function bwrapAvailable(): boolean {
   return process.platform === 'linux' && hasCommand('bwrap');
@@ -53,7 +55,8 @@ export async function runCommand(request: ExecRequest, parentEnv: Record<string,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
-    });
+      ...(process.platform === 'win32' ? { windowsHide: true, detached: false, creationFlags: CREATE_NO_WINDOW } : {}),
+    } as never);
     let stdout = '';
     let stderr = '';
     let timedOut = false;
