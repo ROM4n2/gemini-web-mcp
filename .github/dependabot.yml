@@ -2,28 +2,29 @@ version: 2
 updates:
   - package-ecosystem: npm
     directory: /
-    schedule:
-      interval: weekly
-      day: monday
-      time: '03:00'
-      timezone: Asia/Shanghai
-    open-pull-requests-limit: 5
+    schedule: { interval: weekly, day: monday, time: '03:00', timezone: Asia/Shanghai }
+    open-pull-requests-limit: 3
     versioning-strategy: increase-if-necessary
     groups:
       dev-dependencies:
         dependency-type: development
         update-types: [minor, patch]
-    commit-message:
-      prefix: chore(deps)
+    ignore:
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+      - dependency-name: vitest
+        update-types: [version-update:semver-major]
+    commit-message: { prefix: 'chore(deps)' }
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: chore(ci)
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 2
+    commit-message: { prefix: 'chore(ci)' }
   - package-ecosystem: docker
     directory: /docker
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: chore(docker)
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 1
+    ignore:
+      - dependency-name: node
+        update-types: [version-update:semver-major]
+    commit-message: { prefix: 'chore(docker)' }
