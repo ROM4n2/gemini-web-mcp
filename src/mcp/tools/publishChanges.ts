@@ -9,7 +9,6 @@ import { resolveSafeWorkspacePath } from '../../core/workspaceLock.js';
 import { applyEdits } from '../../core/applyEdits.js';
 import { createCheckpoint, rollbackTo } from '../../core/gitSnapshot.js';
 import { hostExec } from '../../core/hostExec.js';
-import { buildSandboxedEnv } from '../../core/privacy.js';
 import { plans } from './stageChange.js';
 
 const input = z.discriminatedUnion('action', [
@@ -28,7 +27,7 @@ export const publishChangesTool: ToolDefinition = {
   input,
   handler: async (raw, ctx) => {
     const args = raw as z.infer<typeof input>;
-    const ghEnv = { ...buildSandboxedEnv(ctx.env), ...(ctx.env.GH_TOKEN ? { GH_TOKEN: ctx.env.GH_TOKEN, GITHUB_TOKEN: ctx.env.GH_TOKEN } : {}) };
+    const extraEnv = ctx.env.GH_TOKEN ? { GH_TOKEN: ctx.env.GH_TOKEN, GITHUB_TOKEN: ctx.env.GH_TOKEN } : {};
     if (args.action === 'github_pr') {
       assertBranchAllowlist(args.branch, ctx.protectedBranches);
       if (args.branch === args.base) return textTool('branch and base must differ', true);
@@ -37,11 +36,11 @@ export const publishChangesTool: ToolDefinition = {
         const diff = await git(ws, ['diff', `${args.base}...${args.branch}`]);
         scanDiffForSecrets(diff.stdout);
       }
-      const res = hostExec('gh', ['pr', 'create', '--repo', args.repo, '--head', args.branch, '--base', args.base, '--title', args.title, '--body', args.body ?? args.title, '--draft'], { timeoutMs: 60_000, parentEnv: ghEnv });
+      const res = hostExec('gh', ['pr', 'create', '--repo', args.repo, '--head', args.branch, '--base', args.base, '--title', args.title, '--body', args.body ?? args.title, '--draft'], { timeoutMs: 60_000, parentEnv: ctx.env, extraEnv });
       return res.status === 0 ? textTool(`PR created: ${res.stdout.trim()}`) : textTool(`gh pr create failed: ${res.stderr.slice(0, 400)}`, true);
     }
     if (args.action === 'github_comment') {
-      const res = hostExec('gh', ['api', '-X', 'POST', `repos/${args.repo}/issues/${args.number}/comments`, '-f', `body=${args.body}`], { timeoutMs: 45_000, parentEnv: ghEnv });
+      const res = hostExec('gh', ['api', '-X', 'POST', `repos/${args.repo}/issues/${args.number}/comments`, '-f', `body=${args.body}`], { timeoutMs: 45_000, parentEnv: ctx.env, extraEnv });
       return res.status === 0 ? textTool('comment posted') : textTool(`gh api failed: ${res.stderr.slice(0, 400)}`, true);
     }
     const store = plans(ctx);

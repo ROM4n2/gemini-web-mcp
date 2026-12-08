@@ -69,14 +69,15 @@ describe('secret scrubbing', () => {
       'ghp_abcdefghijklmnopqrstuvwxyz0123456789',
       'github_pat_11ABCDEFG0abcdefghijklmnop',
       'sk-proj-abcdefghijklmnopqrstuvwxyz',
-      'AIzaSyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY',
+      'AIzaSyB1EXAMPLEabcdefghijklmnopqrstu0123',
       'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
     ].join('\n');
     const out = scrubSecrets(raw);
     expect(out.match(/[REDACTED_SECRET]/g)?.length).toBeGreaterThanOrEqual(4);
     expect(out).not.toMatch(/ghp_/);
     expect(out).not.toMatch(/github_pat_/);
-    expect(out).not.toMatch(/AIza/);
+    expect(out).not.toMatch(/AIzaSy/);
+    expect(out).not.toContain('AIzaSyB1EXAMPLE');
   });
 
   it('redacts explicitly registered secrets even without a token prefix', () => {

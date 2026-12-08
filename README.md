@@ -19,7 +19,7 @@ closes the loop:
 | 1 | `workspace_sync` | clone / ff-only sync / list / rollback / cancel job | no |
 | 2 | `code_read` | read, grep, find, list, git diff, pack | **yes** |
 | 3 | `code_edit` | exact-match edits, create, delete | no |
-| 4 | `shell_exec` | bounded command run, background promotion, status | no |
+| 4 | `shell_exec` | bounded command run (single process, killed on timeout), explicit background jobs, status | no |
 | 5 | `github_inspect` | PR / issue / failed Actions logs (read-only) | **yes** |
 | 6 | `stage_change` | persist a change plan (15 min TTL) | no |
 | 7 | `publish_changes` | **the single external write exit**, always prompts | no (destructive) |

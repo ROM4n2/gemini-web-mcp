@@ -27,26 +27,23 @@ export function bwrapAvailable(): boolean {
   return process.platform === 'linux' && hasCommand('bwrap');
 }
 
-/** Compose the final argv, wrapping in bwrap when the host supports it. */
-function composeCommand(request: ExecRequest): { argv: string[]; sandbox: 'bwrap' | 'none' } {
+/** Single source of truth for bwrap argv (read-only host, writable workspace, /data hidden, net off). */
+export function sandboxArgv(cwd: string, argv: readonly string[], allowNetwork: boolean): { argv: string[]; sandbox: 'bwrap' | 'none' } {
   const strict = process.env.SANDBOX_STRICT_ISOLATION === 'true';
   if (!bwrapAvailable()) {
     if (strict) throw new Error('sandbox unavailable: bwrap not installed and SANDBOX_STRICT_ISOLATION=true (fail-closed)');
-    return { argv: [...request.command], sandbox: 'none' };
+    return { argv: [...argv], sandbox: 'none' };
   }
-  const argv = [
-    'bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
-    '--bind', request.cwd, request.cwd, '--chdir', request.cwd,
-    ...(request.allowNetwork ? [] : ['--unshare-net']),
-    '--', ...request.command,
-  ];
-  return { argv, sandbox: 'bwrap' };
+  return {
+    argv: ['bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/data', '--tmpfs', '/root', '--bind', cwd, cwd, '--chdir', cwd, ...(allowNetwork ? [] : ['--unshare-net']), '--', ...argv],
+    sandbox: 'bwrap',
+  };
 }
 
 /** Run one command with a scrubbed env, hard time budget, SIGTERM then SIGKILL after 2s. */
 export async function runCommand(request: ExecRequest, parentEnv: Record<string, string | undefined> = process.env): Promise<ExecResult> {
   const timeoutMs = request.timeoutMs ?? 12_000;
-  const { argv, sandbox } = composeCommand(request);
+  const { argv, sandbox } = sandboxArgv(request.cwd, request.command, request.allowNetwork === true);
   return new Promise<ExecResult>((resolvePromise) => {
     const child = spawn(argv[0] ?? '', argv.slice(1), {
       cwd: request.cwd,

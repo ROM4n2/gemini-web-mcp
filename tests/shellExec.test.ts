@@ -21,13 +21,14 @@ describe('shell_exec', () => {
     expect(res.isError).toBeFalsy();
     expect(res.content[0]!.text).toContain('hi');
   });
-  it('times out without restarting the command, and says so', async () => {
-    const marker = join(root, 'demo', 'timed-out.txt');
-    const res = await callTool('shell_exec', { mode: 'sync', workspace: 'demo', args: [process.execPath, '-e', `setTimeout(()=>require('fs').writeFileSync(process.argv[1],'should-not-exist'),3000)`, marker], wait_ms: 500 }, ctx);
+  it('times out without restarting: the command body runs exactly once', async () => {
+    const marker = join(root, 'demo', 'once.txt');
+    const body = `require('fs').appendFileSync(process.argv[1],'x');setTimeout(()=>{},4000)`;
+    const res = await callTool('shell_exec', { mode: 'sync', workspace: 'demo', args: [process.execPath, '-e', body, marker], wait_ms: 600 }, ctx);
     expect(res.isError).toBe(true);
     expect(res.content[0]!.text).toMatch(/timed out/);
-    await new Promise((r) => setTimeout(r, 800));
-    expect(existsSync(marker)).toBe(false);
+    await new Promise((r) => setTimeout(r, 4500));
+    expect(readFileSync(marker, 'utf8')).toBe('x');
   });
 
   it('runs a background job to completion', async () => {

@@ -7,7 +7,7 @@ import type { ToolDefinition } from './index.js';
 import { textTool } from './index.js';
 import { resolveSafeWorkspacePath } from '../../core/workspaceLock.js';
 import { buildSandboxedEnv } from '../../core/privacy.js';
-import { bwrapAvailable, runCommand, CREATE_NO_WINDOW } from '../../core/execRunner.js';
+import { runCommand, sandboxArgv, CREATE_NO_WINDOW } from '../../core/execRunner.js';
 import { openJobStore, type JobStore } from '../../core/jobs.js';
 
 const input = z.discriminatedUnion('mode', [
@@ -31,26 +31,14 @@ const WRAPPER = [
   "c.on('exit',code=>{try{fs.writeFileSync(done,String(code??''))}catch{};process.exit(0)});",
 ].join('');
 
-/** Wrap argv in bwrap when available; strict mode refuses to run uncovered. */
-function sandboxWrap(cwd: string, argv: readonly string[], allowNetwork: boolean): { argv: string[]; sandbox: 'bwrap' | 'none' } {
-  const strict = process.env.SANDBOX_STRICT_ISOLATION === 'true';
-  if (!bwrapAvailable()) {
-    if (strict) throw new Error('sandbox unavailable: bwrap not installed and SANDBOX_STRICT_ISOLATION=true (fail-closed)');
-    return { argv: [...argv], sandbox: 'none' };
-  }
-  return {
-    argv: ['bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/data', '--bind', cwd, cwd, '--chdir', cwd, ...(allowNetwork ? [] : ['--unshare-net']), '--', ...argv],
-    sandbox: 'bwrap',
-  };
-}
 
 function launch(id: string, cwd: string, argv: readonly string[], artifactsDir: string, env: Record<string, string | undefined>, allowNetwork: boolean): { outputPath: string; donePath: string; sandbox: 'bwrap' | 'none' } {
   mkdirSync(artifactsDir, { recursive: true });
   const outputPath = join(artifactsDir, `${id}.log`);
   const donePath = `${outputPath}.done`;
-  const wrapped = sandboxWrap(cwd, argv, allowNetwork);
+  const wrapped = sandboxArgv(cwd, argv, allowNetwork);
   const spec = JSON.stringify({ argv: wrapped.argv, cwd, env: buildSandboxedEnv(env) });
-  const child = spawn(process.execPath, ['-e', WRAPPER, outputPath, donePath, spec], { detached: true, stdio: 'ignore', windowsHide: true, creationFlags: CREATE_NO_WINDOW } as never);
+  const child = spawn(process.execPath, ['-e', WRAPPER, outputPath, donePath, spec], { detached: true, stdio: 'ignore', windowsHide: true, creationFlags: CREATE_NO_WINDOW, env: buildSandboxedEnv(env) } as never);
   child.unref();
   return { outputPath, donePath, sandbox: wrapped.sandbox };
 }
@@ -66,7 +54,7 @@ const clip = (text: string, max = 4000): string => (text.length > max ? `${text.
 export const shellExecTool: ToolDefinition = {
   name: 'shell_exec',
   title: 'Run a bounded command',
-  description: 'Run one argv command (no shell). The command always starts as a detached process inside the sandbox wrapper; sync mode polls up to wait_ms then hands back the job id while the process keeps running. Network is off unless allow_network and bwrap are available.',
+  description: 'Run one argv command (no shell). sync mode runs a single process inside the sandbox wrapper and kills it on timeout (no restart). background mode starts a detached job that keeps running. Network is off unless allow_network and bwrap are available.',
   requiredScope: 'write',
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   input,
