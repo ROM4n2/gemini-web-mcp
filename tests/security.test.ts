@@ -57,6 +57,10 @@ it('honours the sensitive-file blacklist', () => {
     expect(() => resolveSafeWorkspacePath('repo', rel, opts())).toThrow(SensitiveFileError);
   }
   expect(() => resolveSafeWorkspacePath('repo', '.env.example', opts())).not.toThrow();
+  // nested sensitive files must also be blocked
+  for (const rel of ['packages/app/.env', 'svc/config/.env.local', 'pkg/deploy/server.pem', 'a/.git/hooks/pre-commit']) {
+    expect(() => resolveSafeWorkspacePath('repo', rel, opts())).toThrow(SensitiveFileError);
+  }
 });
 
 describe('secret scrubbing', () => {
@@ -65,7 +69,7 @@ describe('secret scrubbing', () => {
       'ghp_abcdefghijklmnopqrstuvwxyz0123456789',
       'github_pat_11ABCDEFG0abcdefghijklmnop',
       'sk-proj-abcdefghijklmnopqrstuvwxyz',
-      'AIzaSyABCDEFGHIJKLMNOPQRSTUVWXYZ0123456',
+      'AIzaSyA1234567890abcdefghijklmnopqrstuv',
       'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
     ].join('\n');
     const out = scrubSecrets(raw);

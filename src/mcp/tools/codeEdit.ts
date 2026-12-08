@@ -1,10 +1,11 @@
 import { z } from 'zod';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { ToolDefinition } from './index.js';
 import { textTool } from './index.js';
 import { assertBranchAllowlist } from '../../core/protect.js';
 import { resolveSafeWorkspacePath } from '../../core/workspaceLock.js';
-import { applyEdits, applyWrite } from '../../core/applyEdits.js';
+import { applyWrite, renderEdits } from '../../core/applyEdits.js';
+import { git } from '../../core/execRunner.js';
 import { createCheckpoint } from '../../core/gitSnapshot.js';
 
 const hunk = z.object({ search: z.string().min(1), replace: z.string(), line_hint: z.number().int().optional() });
@@ -28,15 +29,23 @@ export const codeEditTool: ToolDefinition = {
     const opts = { workspacesRoot: ctx.workspacesRoot };
     const wsRoot = resolveSafeWorkspacePath(args.workspace, '.', opts);
     const hasGit = existsSync(`${wsRoot}/.git`);
+    if (hasGit) {
+      const head = await git(wsRoot, ['rev-parse', '--abbrev-ref', 'HEAD']);
+      const current = head.stdout.trim();
+      if (current && current !== args.branch) {
+        return textTool(`branch mismatch: workspace HEAD is '${current}', request says '${args.branch}'`, true);
+      }
+    }
     const checkpoint = hasGit ? await createCheckpoint(wsRoot, `before-${args.action}`) : undefined;
     if (args.action === 'patch') {
-      let touched = 0;
+      const staged: Array<{ target: string; out: string }> = [];
       for (const edit of args.edits) {
         const target = resolveSafeWorkspacePath(args.workspace, edit.path, opts);
-        applyEdits(target, edit.hunks.map((h) => ({ oldText: h.search, newText: h.replace })));
-        touched += 1;
+        const original = readFileSync(target, 'utf8');
+        staged.push({ target, out: renderEdits(original, edit.hunks.map((h) => ({ oldText: h.search, newText: h.replace }))) });
       }
-      return textTool(`patched ${touched} file(s)${checkpoint ? ` (checkpoint ${checkpoint.id})` : ''}`);
+      for (const entry of staged) writeFileSync(entry.target, entry.out, 'utf8');
+      return textTool(`patched ${staged.length} file(s)${checkpoint ? ` (checkpoint ${checkpoint.id})` : ''}`);
     }
     if (args.action === 'create_or_overwrite') {
       const target = resolveSafeWorkspacePath(args.workspace, args.path, opts);

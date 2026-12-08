@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { buildSandboxedEnv } from './privacy.js';
+import { hostExec, hasCommand } from './hostExec.js';
 
 export type ExecRequest = {
   readonly cwd: string;
@@ -15,19 +16,37 @@ export type ExecResult = {
   readonly stderr: string;
   readonly timedOut: boolean;
   readonly truncated: boolean;
+  readonly sandbox: 'bwrap' | 'none';
 };
 
 const MAX_CAPTURE_BYTES = 64 * 1024;
 
-/**
- * Run one command inside the workspace with a scrubbed env and a hard time budget.
- * The process group is killed with a 2s SIGKILL escalation. Output is capped to
- * MAX_CAPTURE_BYTES and flagged with `truncated` so clients know to page.
- */
+export function bwrapAvailable(): boolean {
+  return process.platform === 'linux' && hasCommand('bwrap');
+}
+
+/** Compose the final argv, wrapping in bwrap when the host supports it. */
+function composeCommand(request: ExecRequest): { argv: string[]; sandbox: 'bwrap' | 'none' } {
+  const strict = process.env.SANDBOX_STRICT_ISOLATION === 'true';
+  if (!bwrapAvailable()) {
+    if (strict) throw new Error('sandbox unavailable: bwrap not installed and SANDBOX_STRICT_ISOLATION=true (fail-closed)');
+    return { argv: [...request.command], sandbox: 'none' };
+  }
+  const argv = [
+    'bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+    '--bind', request.cwd, request.cwd, '--chdir', request.cwd,
+    ...(request.allowNetwork ? [] : ['--unshare-net']),
+    '--', ...request.command,
+  ];
+  return { argv, sandbox: 'bwrap' };
+}
+
+/** Run one command with a scrubbed env, hard time budget, SIGTERM then SIGKILL after 2s. */
 export async function runCommand(request: ExecRequest, parentEnv: Record<string, string | undefined> = process.env): Promise<ExecResult> {
   const timeoutMs = request.timeoutMs ?? 12_000;
+  const { argv, sandbox } = composeCommand(request);
   return new Promise<ExecResult>((resolvePromise) => {
-    const child = spawn(request.command[0] ?? '', [...request.command.slice(1)], {
+    const child = spawn(argv[0] ?? '', argv.slice(1), {
       cwd: request.cwd,
       env: buildSandboxedEnv(parentEnv),
       shell: false,
@@ -40,39 +59,41 @@ export async function runCommand(request: ExecRequest, parentEnv: Record<string,
     let timedOut = false;
     let truncated = false;
     const collect = (chunk: Buffer, into: 'out' | 'err'): void => {
-      const target = into === 'out' ? stdout : stderr;
-      const budget = MAX_CAPTURE_BYTES - target.length;
+      const current = into === 'out' ? stdout : stderr;
+      const budget = MAX_CAPTURE_BYTES - current.length;
       const text = chunk.toString('utf8');
-      if (budget <= 0) {
-        truncated = true;
-        return;
-      }
+      if (budget <= 0) { truncated = true; return; }
       if (text.length > budget) {
         truncated = true;
-        into === 'out' ? (stdout += text.slice(0, budget)) : (stderr += text.slice(0, budget));
+        if (into === 'out') stdout += text.slice(0, budget); else stderr += text.slice(0, budget);
         return;
       }
-      into === 'out' ? (stdout += text) : (stderr += text);
+      if (into === 'out') stdout += text; else stderr += text;
     };
     child.stdout?.on('data', (c: Buffer) => collect(c, 'out'));
     child.stderr?.on('data', (c: Buffer) => collect(c, 'err'));
+    let killTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      try { child.kill('SIGTERM'); } catch { /* already gone */ }
+      killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, 2_000);
     }, timeoutMs);
     const done = (code: number | null, signal: string | null): void => {
       clearTimeout(timer);
-      resolvePromise({ exitCode: code, signal, stdout, stderr, timedOut, truncated });
+      if (killTimer) clearTimeout(killTimer);
+      resolvePromise({ exitCode: code, signal, stdout, stderr, timedOut, truncated, sandbox });
     };
     child.on('error', (err) => {
       clearTimeout(timer);
-      resolvePromise({ exitCode: null, signal: null, stdout, stderr: String(err), timedOut, truncated });
+      if (killTimer) clearTimeout(killTimer);
+      resolvePromise({ exitCode: null, signal: null, stdout, stderr: String(err), timedOut, truncated, sandbox });
     });
     child.on('close', done);
   });
 }
 
-/** Read-only git plumbing with no credential helper and no hooks. */
 export async function git(cwd: string, args: readonly string[], parentEnv: Record<string, string | undefined> = process.env): Promise<ExecResult> {
-  return runCommand({ cwd, command: ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'credential.helper=', ...args] }, parentEnv);
+  return runCommand({ cwd, command: ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'credential.helper=', ...args], timeoutMs: 60_000 }, parentEnv);
 }
+
+export { hostExec };

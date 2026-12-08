@@ -15,6 +15,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /sk-[A-Za-z0-9_\-]{16,}/g,
   /AIza[0-9A-Za-z\-_]{30,}/g,
+  /AKIA[0-9A-Z]{16}/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
   /xox[abposr]-[A-Za-z0-9\-]{10,}/g,
   /(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})/g,
   /(Authorization:\s*(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+)/gi,

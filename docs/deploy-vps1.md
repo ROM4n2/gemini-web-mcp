@@ -1,0 +1,34 @@
+# VPS1 部署手册（nginx SNI 复用，不开新端口）
+
+目标：把 gateway 挂到 `https://mcp.<domain>/mcp`，复用现有 `proxy-edge` 的 443 SNI 分流与通配符证书。
+
+## 前置
+
+- VPS1：`/srv/gemini-web-mcp/`（git clone 本仓库 `main` 分支）
+- 生成密钥：`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+- `.env` 必填：`PUBLIC_DOMAIN=https://mcp.<domain>`、`OAUTH_SIGNING_SECRET`、`GH_TOKEN`（fine-grained，仅目标仓库 Contents RW）、`ADMIN_PASSWORD_HASH`
+
+## 步骤
+
+1. 构建并启动（不发布宿主端口）：
+   `docker compose -f docker/docker-compose.yml up -d --build`
+2. 网关自检：`docker compose -f docker/docker-compose.yml ps` 与容器内 `/healthz`。
+3. 边缘 SNI 映射（`/srv/harbor/deploy/nginx/stream.conf.template`）新增：
+   `mcp.<domain>   127.0.0.1:8447;`（放在 `default` 之前）
+4. 新 vhost `listen 127.0.0.1:8447 ssl proxy_protocol` → 反代 `http://127.0.0.1:8787`，沿用 `/opt/harbor/certs` 通配符证书，`client_max_body_size 2m`，关闭 `proxy_buffering`（SSE 场景）。
+5. DNS：`mcp.<domain>` A → `104.233.151.146`（可用现有 acme.sh 阿里云 DNS API）。
+6. 验证：
+   - `curl -fsS https://mcp.<domain>/healthz`
+   - `curl -fsS https://mcp.<domain>/.well-known/oauth-protected-resource`
+   - 浏览器打开 `https://mcp.<domain>/` 查看 portal
+7. Gemini 网页端：Settings → Connected Apps → 添加自定义 MCP，URL 填 `https://mcp.<domain>/mcp`，完成一次性 OAuth 授权。
+
+## 关停与回滚
+
+- 按需停机：`docker compose stop gateway`（edge 不动，无上游即无暴露面）
+- 回滚：`nginx -t` 前先备份两个 conf；还原后 `docker compose down`
+
+## 边界
+
+- `WORKSPACES_DIR` 只放参与仓库；`DATA_DIR` 与它不得重叠（启动即校验）。
+- `publish_changes` 拦截 `main`/`master`/`trunk`；分支合并仍需你本地 `--ff-only`。

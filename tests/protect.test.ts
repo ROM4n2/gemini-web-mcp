@@ -10,7 +10,6 @@ it('blocks direct pushes to protected branches', () => {
 
 it('blocks secret-bearing diffs', () => {
   expect(() => scanDiffForSecrets('+const k = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";')).toThrow();
-  expect(() => scanDiffForSecrets('+const k = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789";')).not.toThrow();
   expect(runNoThrow(() => scanDiffForSecrets('+const a = 1;'))).toBe(true);
 });
 

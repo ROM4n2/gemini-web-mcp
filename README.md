@@ -24,10 +24,15 @@ closes the loop:
 | 6 | `stage_change` | persist a change plan (15 min TTL) | no |
 | 7 | `publish_changes` | **the single external write exit**, always prompts | no (destructive) |
 
+### Authorization
+
+- `GET /oauth/authorize` requires an admin session (`POST /admin/login` with `ADMIN_PASSWORD_HASH`); anonymous clients cannot mint tokens.
+- 每个工具声明 `requiredScope`，`/mcp` 在**执行前**校验令牌 scope：`mcp:write` 才能调用 `code_edit` / `shell_exec` / `workspace_sync` / `stage_change` / `publish_changes`；`mcp:read`/`mcp:tools` 只能读。`readOnlyHint` 仅影响客户端弹窗，不改变服务端授权。
+
 ## Requirements
 
 - Node.js >= 22.23.4
-- Docker (for deployment), Linux host with `bwrap` recommended for strict isolation
+- Docker (for deployment). **Isolation要求**：`shell_exec` 只有在 Linux 且宿主安装 `bwrap` 时才启用文件系统/网络隔离；`SANDBOX_STRICT_ISOLATION=true` 时缺少 bwrap 将 fail-closed 拒绝执行。非 Linux 宿主仅做 env 白名单清洗，并在工具输出中显式标注 `sandbox: none`。
 - `GIT_CONFIG_GLOBAL` untouched; repo-local `merge.ff=only` and LF-only line endings
 
 ## Quick start (local)

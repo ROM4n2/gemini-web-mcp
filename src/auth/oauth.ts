@@ -74,7 +74,8 @@ export function createOAuthStore(now: () => number = Date.now) {
     },
     hasScope(rec: TokenRecord, scope: 'read' | 'write'): boolean {
       const granted = rec.scope.split(' ');
-      return granted.includes('mcp:tools') || granted.includes(`mcp:${scope}`) || granted.includes('mcp:write');
+      if (scope === 'write') return granted.includes('mcp:write');
+      return granted.includes('mcp:read') || granted.includes('mcp:write') || granted.includes('mcp:tools');
     },
     revokeFamily(family: string): void {
       for (const [hash, rec] of tokens) if (rec.family === family) tokens.delete(hash);

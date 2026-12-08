@@ -23,8 +23,9 @@ describe('tool dispatch', () => {
 
   it('code_edit is blocked on the protected branch', async () => {
     const res = await callTool('code_edit', {
-      workspace: 'repo', edits: [{ path: 'a.ts', hunks: [{ search: 'x', replace: 'y' }] }],
+      action: 'create_or_overwrite', workspace: 'repo', branch: 'main', path: 'a.ts', content: 'x',
     }, ctx());
     expect(res.isError).toBe(true);
+    expect(res.content[0]!.text).toContain('protected');
   });
 });

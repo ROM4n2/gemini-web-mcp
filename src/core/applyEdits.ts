@@ -13,8 +13,7 @@ export type Hunk = { readonly oldText: string; readonly newText: string };
 type Span = { readonly start: number; readonly end: number; readonly newText: string };
 
 /** Exact-match, non-overlapping edits applied against the ORIGINAL text (pi edit semantics). */
-export function applyEdits(filePath: string, hunks: readonly Hunk[]): string {
-  const original = readFileSync(filePath, 'utf8');
+export function renderEdits(original: string, hunks: readonly Hunk[]): string {
   const hasBom = original.startsWith(BOM);
   const body = normalizeToLF(hasBom ? original.slice(1) : original);
   const spans: Span[] = [];
@@ -27,18 +26,21 @@ export function applyEdits(filePath: string, hunks: readonly Hunk[]): string {
     if (second >= 0) throw new EditMatchError(`oldText is not unique (2+ matches): ${truncateForMessage(needle)}`);
     spans.push({ start: first, end: first + needle.length, newText: normalizeToLF(hunk.newText) });
   }
-  spans.sort((a, b) => a.start - b.start);
+  spans.sort((x, y) => x.start - y.start);
   for (let i = 1; i < spans.length; i += 1) {
     if (spans[i]!.start < spans[i - 1]!.end) throw new EditMatchError('edits overlap; merge them into one edit');
   }
   let out = '';
   let cursor = 0;
-  for (const span of spans) {
-    out += body.slice(cursor, span.start) + span.newText;
-    cursor = span.end;
-  }
+  for (const span of spans) { out += body.slice(cursor, span.start) + span.newText; cursor = span.end; }
   out += body.slice(cursor);
-  writeFileSync(filePath, (hasBom ? BOM : '') + out, 'utf8');
+  return (hasBom ? BOM : '') + out;
+}
+
+export function applyEdits(filePath: string, hunks: readonly Hunk[]): string {
+  const original = readFileSync(filePath, 'utf8');
+  const out = renderEdits(original, hunks);
+  writeFileSync(filePath, out, 'utf8');
   return out;
 }
 

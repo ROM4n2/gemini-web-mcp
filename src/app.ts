@@ -1,41 +1,58 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { createHmac, createHash, timingSafeEqual as tsEqual } from 'node:crypto';
 import { createMcpServer, createTransport, SERVER_NAME, SERVER_VERSION } from './mcp/server.js';
+import { TOOLS } from './mcp/tools/index.js';
 import type { ToolContext } from './mcp/tools/context.js';
 import {
-  OAuthError, authorizationServerMetadata, createOAuthStore, protectedResourceMetadata, sha256, verifyPkce,
+  OAuthError, authorizationServerMetadata, createOAuthStore, protectedResourceMetadata,
 } from './auth/oauth.js';
 
 export type AppDeps = {
   readonly publicDomain: string;
   readonly allowedOrigins: readonly string[];
   readonly adminPasswordHash: string;
+  readonly signingSecret: string;
+  readonly adminEnabled?: boolean;
   readonly ctx: ToolContext;
   readonly store?: ReturnType<typeof createOAuthStore>;
 };
 
-const timingSafeEqualStr = (a: string, b: string): boolean => {
-  const ab = Buffer.from(a);
-  const bb = Buffer.from(b);
-  return ab.length === bb.length && require0(ab, bb);
-};
-function require0(a: Buffer, b: Buffer): boolean {
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) diff |= a[i]! ^ b[i]!;
-  return diff === 0;
-}
+const COOKIE = 'gwm_admin';
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   const store = deps.store ?? createOAuthStore();
   const resource = `${deps.publicDomain}/mcp`;
+  const adminEnabled = deps.adminEnabled ?? deps.adminPasswordHash.length > 0;
+  const cookieValue = (): string => createHmac('sha256', deps.signingSecret).update('admin').digest('hex');
+  const isAdmin = (c: Context): boolean => {
+    if (!adminEnabled) return true;
+    const raw = c.req.header('cookie') ?? '';
+    const match = new RegExp(`${COOKIE}=([a-f0-9]+)`).exec(raw);
+    if (!match) return false;
+    const a = Buffer.from(match[1] ?? '');
+    const b = Buffer.from(cookieValue());
+    return a.length === b.length && tsEqual(a, b);
+  };
 
   app.get('/', (c) => c.json({ name: SERVER_NAME, version: SERVER_VERSION, mcp: '/mcp', health: '/healthz' }));
   app.get('/healthz', (c) => c.json({ status: 'ok', version: SERVER_VERSION }));
   app.get('/.well-known/oauth-protected-resource', (c) => c.json(protectedResourceMetadata(deps.publicDomain)));
   app.get('/.well-known/oauth-authorization-server', (c) => c.json(authorizationServerMetadata(deps.publicDomain)));
 
+  app.post('/admin/login', async (c) => {
+    const body = await safeJson(c);
+    if (!adminEnabled) return c.json({ error: 'admin disabled' }, 400);
+    if (!verifyAdminPassword(String(body.password ?? ''), deps.adminPasswordHash)) {
+      return c.json({ error: 'invalid_password' }, 401);
+    }
+    c.header('Set-Cookie', `${COOKIE}=${cookieValue()}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=43200`);
+    return c.json({ ok: true });
+  });
+
   app.post('/oauth/register', async (c) => {
+    if (!isAdmin(c)) return c.json({ error: 'admin_login_required' }, 401);
     const body = await safeJson(c);
     const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.map(String) : [];
     try {
@@ -48,19 +65,16 @@ export function createApp(deps: AppDeps): Hono {
 
   app.get('/oauth/authorize', (c) => {
     const q = c.req.query();
+    if (!isAdmin(c)) {
+      return c.html(loginPage(q), 401);
+    }
     const client = store.clients.get(String(q.client_id ?? ''));
     if (!client) return c.json({ error: 'invalid_client' }, 400);
     const redirectUri = String(q.redirect_uri ?? '');
     if (!client.redirectUris.includes(redirectUri)) return c.json({ error: 'invalid_request', detail: 'redirect_uri not registered' }, 400);
-    if (q.code_challenge_method !== 'S256') return c.json({ error: 'invalid_request', detail: 'S256 required' }, 400);
-    if (!q.code_challenge) return c.json({ error: 'invalid_request', detail: 'code_challenge required' }, 400);
-    const code = store.issueCode({
-      clientId: client.clientId,
-      redirectUri,
-      challenge: String(q.code_challenge),
-      scope: String(q.scope ?? 'mcp:tools'),
-      resource: String(q.resource ?? resource),
-    });
+    if (q.code_challenge_method !== 'S256' || !q.code_challenge) return c.json({ error: 'invalid_request', detail: 'S256 required' }, 400);
+    const scope = String(q.scope ?? 'mcp:read');
+    const code = store.issueCode({ clientId: client.clientId, redirectUri, challenge: String(q.code_challenge), scope, resource: String(q.resource ?? resource) });
     const url = new URL(redirectUri);
     url.searchParams.set('code', code);
     if (q.state) url.searchParams.set('state', String(q.state));
@@ -71,13 +85,7 @@ export function createApp(deps: AppDeps): Hono {
     const body = await safeJson(c);
     try {
       if (body.grant_type !== 'authorization_code') throw new OAuthError('unsupported_grant_type', 'only authorization_code');
-      const rec = store.consumeCode({
-        code: String(body.code ?? ''),
-        clientId: String(body.client_id ?? ''),
-        redirectUri: String(body.redirect_uri ?? ''),
-        verifier: String(body.code_verifier ?? ''),
-        resource: String(body.resource ?? resource),
-      });
+      const rec = store.consumeCode({ code: String(body.code ?? ''), clientId: String(body.client_id ?? ''), redirectUri: String(body.redirect_uri ?? ''), verifier: String(body.code_verifier ?? ''), resource: String(body.resource ?? resource) });
       const issued = store.issueToken({ clientId: rec.clientId, scope: rec.scope, resource: rec.resource });
       return c.json({ access_token: issued.access, refresh_token: issued.refresh, token_type: 'Bearer', expires_in: issued.expiresIn, scope: rec.scope });
     } catch (err) {
@@ -88,16 +96,15 @@ export function createApp(deps: AppDeps): Hono {
 
   app.post('/oauth/revoke', async (c) => {
     const body = await safeJson(c);
-    const rec = store.tokens.get(sha256(String(body.token ?? '')));
+    const hash = createHash('sha256').update(String(body.token ?? '')).digest('hex');
+    const rec = store.tokens.get(hash);
     if (rec) store.revokeFamily(rec.family);
     return c.json({ revoked: Boolean(rec) });
   });
 
   app.post('/mcp', async (c) => {
     const origin = c.req.header('origin');
-    if (origin && !deps.allowedOrigins.includes(origin) && !deps.publicDomain.startsWith(origin)) {
-      return c.json({ error: 'origin_not_allowed' }, 403);
-    }
+    if (origin && !isAllowedOrigin(origin, deps.allowedOrigins)) return c.json({ error: 'origin_not_allowed' }, 403);
     const auth = c.req.header('authorization') ?? '';
     const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
     if (!token) {
@@ -108,26 +115,63 @@ export function createApp(deps: AppDeps): Hono {
     try {
       record = store.verifyAccess(token, deps.publicDomain);
     } catch {
-      c.header('WWW-Authenticate', `Bearer error="invalid_token"`);
+      c.header('WWW-Authenticate', 'Bearer error="invalid_token"');
       return c.json({ error: 'invalid_token' }, 401);
     }
+    const body = await safeJson(c);
+    const denial = authorizeCall(body, record, store);
+    if (denial) return c.json({ error: denial.error }, denial.status);
     const server = createMcpServer(deps.ctx);
     const transport = createTransport();
     await server.connect(transport);
-    const response = await transport.handleRequest(c.req.raw, { parsedBody: await safeJson(c) });
-    if (!store.hasScope(record, 'read')) return c.json({ error: 'insufficient_scope' }, 403);
-    return response;
+    return transport.handleRequest(c.req.raw, { parsedBody: body });
   });
 
   return app;
 }
 
-async function safeJson(c: Context): Promise<Record<string, unknown>> {
-  try {
-    return (await c.req.json()) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
+function isAllowedOrigin(origin: string, allowed: readonly string[]): boolean {
+  let normalized: string;
+  try { normalized = new URL(origin).origin; } catch { return false; }
+  return allowed.includes(normalized);
 }
 
-export { verifyPkce, timingSafeEqualStr };
+type Denial = { readonly status: 403; readonly error: string } | undefined;
+
+/** Pre-execution authorization: check the tool's required scope BEFORE the tool runs. */
+export function authorizeCall(body: Record<string, unknown>, record: { scope: string }, store: { hasScope(r: { scope: string }, s: 'read' | 'write'): boolean }): Denial {
+  if (body.method !== 'tools/call') return undefined;
+  const params = (body.params ?? {}) as { name?: string };
+  const tool = TOOLS.find((t) => t.name === params.name);
+  if (!tool) return undefined;
+  const ok = store.hasScope({ scope: record.scope }, tool.requiredScope);
+  return ok ? undefined : { status: 403, error: 'insufficient_scope' };
+}
+
+function verifyAdminPassword(password: string, hash: string): boolean {
+  if (!hash) return false;
+  if (hash.startsWith('sha256:')) {
+    const expected = Buffer.from(hash.slice(7), 'hex');
+    const actual = createHash('sha256').update(password).digest();
+    return expected.length === actual.length && tsEqual(expected, actual);
+  }
+  if (hash.startsWith('scrypt:')) {
+    const [, saltHex, keyHex] = hash.split(':');
+    if (!saltHex || !keyHex) return false;
+    const expected = Buffer.from(keyHex, 'hex');
+    const actual = require('node:crypto').scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length);
+    return tsEqual(expected, actual);
+  }
+  return password === hash;
+}
+
+function loginPage(q: Record<string, string | undefined>): string {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) if (typeof v === 'string') params.set(k, v);
+  const next = `/oauth/authorize?${params.toString()}`;
+  return `<!doctype html><meta charset=utf-8><title>gemini-web-mcp admin</title><body style="font-family:system-ui;max-width:28rem;margin:4rem auto"><h3>Admin login</h3><form method=post action="/admin/login?next=${encodeURIComponent(next)}" onsubmit="event.preventDefault();fetch(this.action,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:this.p.value})}).then(r=>r.ok?location.reload():alert('wrong password'))"><input name=p type=password placeholder=password autofocus style="padding:.5rem;width:100%"><button style="margin-top:.5rem;padding:.5rem 1rem">Sign in</button></form></body>`;
+}
+
+async function safeJson(c: Context): Promise<Record<string, unknown>> {
+  try { return (await c.req.json()) as Record<string, unknown>; } catch { return {}; }
+}

@@ -49,14 +49,27 @@ describe('read primitives (parity with pi read)', () => {
   });
 });
 describe('code_read tool dispatch', () => {
-  it('reads through the tool with workspace confinement', async () => {
-    const { callTool, listTools } = await import('../src/mcp/tools/index.js');
+  it('reads a file inside a real workspace', async () => {
+    const { callTool } = await import('../src/mcp/tools/index.js');
+    const { createContext } = await import('../src/mcp/tools/context.js');
+    mkdirSync(join(root, 'ws'), { recursive: true });
+    writeFileSync(join(root, 'ws', 'hello.ts'), 'export const n = 7;\n');
+    const ctx = createContext({ env: { WORKSPACES_DIR: root }, workspacesRoot: root });
+    const ok = await callTool('code_read', { workspace: 'ws', mode: 'read_lines', path: 'hello.ts' }, ctx);
+    expect(ok.isError).toBeFalsy();
+    expect(ok.content[0]!.text).toContain('export const n = 7;');
+  });
+
+  it('refuses traversal and illegal workspace slugs', async () => {
+    const { callTool } = await import('../src/mcp/tools/index.js');
     const { createContext } = await import('../src/mcp/tools/context.js');
     const ctx = createContext({ env: { WORKSPACES_DIR: root }, workspacesRoot: root });
-    expect(listTools()).toHaveLength(7);
-    const res = await callTool('code_read', { workspace: '.', mode: 'read_lines', path: 'src/a.ts', offset: 1, limit: 2 }, ctx);
-    expect(res.isError).toBe(true); // 工作区 slug '.' 非法，围栏应拒绝
-    const ok = await callTool('code_read', { workspace: 'ws', mode: 'list' }, ctx);
-    expect(ok.isError).toBe(true); // 不存在的 workspace
+    for (const ws of ['.', '..', 'a/b']) {
+      const res = await callTool('code_read', { workspace: ws, mode: 'list' }, ctx);
+      expect(res.isError).toBe(true);
+    }
+    mkdirSync(join(root, 'ws'), { recursive: true });
+    const escape = await callTool('code_read', { workspace: 'ws', mode: 'read_lines', path: '../../secret.txt' }, ctx);
+    expect(escape.isError).toBe(true);
   });
 });

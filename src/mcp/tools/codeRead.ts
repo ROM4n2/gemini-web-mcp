@@ -47,8 +47,10 @@ export const codeReadTool: ToolDefinition = {
       const files = findMatches(wsRoot, wsRoot, (rel) => re.test(rel), args.limit ?? 1000);
       return textTool(files.join('\n') || 'no files matched');
     }
-    const res = await git(wsRoot, ['status', '--short', '--branch']);
-    const diff = await git(wsRoot, ['diff', '--stat']);
-    return textTool(`${res.stdout}${diff.stdout}`);
+    const status = await git(wsRoot, ['status', '--short', '--branch']);
+    const diffArgs = args.path ? ['diff', '--', args.path] : ['diff'];
+    const diff = await git(wsRoot, diffArgs);
+    const body = diff.stdout.length > 20_000 ? `${diff.stdout.slice(0, 20_000)}\n[truncated]` : diff.stdout;
+    return textTool(`${status.stdout}\n${body}`);
   },
 };

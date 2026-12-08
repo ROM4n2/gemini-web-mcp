@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 export class PathEscapeError extends Error {
   override name = 'PathEscapeError';
@@ -13,15 +13,7 @@ const SEP = '/';
 const SLUG = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 
 const SENSITIVE_NAMES = new Set(['.git/config']);
-const SENSITIVE_GLOBS: readonly RegExp[] = [
-  /^\.env(?:$|\.(?!example$)(?:[^/]+))$/,
-  /^\.dev\.vars(\.|$)/,
-  /\.pem$/i,
-  /\.key$/i,
-  /^id_rsa/,
-  /^id_ed25519/,
-  /^\.git\/hooks\//,
-];
+const BLOCKED_SEGMENT = /^(\.env(\..*)?|\.dev\.vars(\..*)?|.*\.pem|.*\.key|id_rsa.*|id_ed25519.*)$/i;
 
 export type LockOptions = { readonly workspacesRoot: string };
 
@@ -39,9 +31,11 @@ export function resolveSafeWorkspacePath(workspace: string, relativePath: string
   }
   const rel = logical.slice(workspaceDir.length + 1);
   if (rel && isSensitive(rel)) throw new SensitiveFileError(`sensitive file blocked: ${rel}`);
-  if (existsSync(logical)) {
-    const real = toSlash(realpathSync(logical));
-    if (real !== workspaceDir && !real.startsWith(workspaceDir + SEP)) {
+  const realWorkspace = toSlash(realpathSync(workspaceDir));
+  const existing = existsSync(logical) ? logical : dirname(logical);
+  if (existsSync(existing)) {
+    const real = toSlash(realpathSync(existing));
+    if (real !== realWorkspace && !real.startsWith(realWorkspace + SEP)) {
       throw new PathEscapeError(`symlink escapes workspace: ${relativePath}`);
     }
   }
@@ -53,10 +47,14 @@ function toSlash(value: string): string {
 }
 
 function isSensitive(rel: string): boolean {
-  const normalized = rel.split(String.fromCharCode(92)).join(SEP).replace(/\/+$/, '');
-  if (SENSITIVE_NAMES.has(normalized)) return true;
-  for (const p of SENSITIVE_GLOBS) if (p.test(normalized)) return true;
-  return false;
+  const segments = rel.split('/').filter(Boolean);
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i] ?? '';
+    if (seg === '.git' && (segments[i + 1] === 'config' || segments[i + 1] === 'hooks')) return true;
+    if (seg === '.env.example') continue;
+    if (BLOCKED_SEGMENT.test(seg)) return true;
+  }
+  return SENSITIVE_NAMES.has(rel);
 }
 
 /** Best-effort symlink probe used by callers that need it. */

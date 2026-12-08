@@ -28,8 +28,9 @@ Gemini 网页端对 `readOnlyHint: false` 的工具每次都要求确认，无�
 ## Annotations policy
 
 `code_read` 与 `github_inspect` 标 `readOnlyHint: true` 且真实只读。
-`workspace_sync` / `code_edit` / `shell_exec` / `stage_change` 标 `readOnlyHint: true`
-（客户端提示目的），但服务端仍强制 `requiredScope: write` 与全部围栏。
+`workspace_sync` / `code_edit` / `shell_exec` / `stage_change` 标 `readOnlyHint: true`（仅客户端提示），
+服务端在 `/mcp` **执行前**按工具 `requiredScope` 校验令牌 scope（`mcp:write` 才可写），并强制全部围栏。
+`readOnlyHint` 不构成任何授权。
 `publish_changes` 保持 `readOnlyHint: false, destructiveHint: true, openWorldHint: true`。
 
 ## Consequences
