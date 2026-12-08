@@ -21,11 +21,15 @@ export async function createCheckpoint(repo: string, reason: string): Promise<Ch
   try {
     const add = await git(repo, ['add', '-A'], env);
     if (add.exitCode !== 0) throw new Error(`git add failed: ${add.stderr}`);
-    const tree = (await git(repo, ['write-tree'], env)).stdout.trim();
+    const treeRes = await git(repo, ['write-tree'], env);
+    if (treeRes.exitCode !== 0 || !treeRes.stdout.trim()) throw new Error(`git write-tree failed: ${treeRes.stderr}`);
+    const tree = treeRes.stdout.trim();
     const parent = (await git(repo, ['rev-parse', 'HEAD'], env)).exitCode === 0 ? (await git(repo, ['rev-parse', 'HEAD'], env)).stdout.trim() : undefined;
-    const commitArgs = ['commit-tree', tree, '-m', `checkpoint: ${reason}`];
+    const commitArgs = ['-c', 'user.name=mcp', '-c', 'user.email=mcp@local', 'commit-tree', tree, '-m', `checkpoint: ${reason}`];
     if (parent) commitArgs.push('-p', parent);
-    const commit = (await git(repo, commitArgs, env)).stdout.trim();
+    const commitRes = await git(repo, commitArgs, env);
+    if (commitRes.exitCode !== 0 || !commitRes.stdout.trim()) throw new Error(`git commit-tree failed: ${commitRes.stderr}`);
+    const commit = commitRes.stdout.trim();
     const update = await git(repo, ['update-ref', `${REF_PREFIX}${id}`, commit], env);
     if (update.exitCode !== 0) throw new Error(`update-ref failed: ${update.stderr}`);
     return { id, tree };
