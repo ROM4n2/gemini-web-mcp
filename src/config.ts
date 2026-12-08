@@ -1,0 +1,95 @@
+import { resolve } from 'node:path';
+
+export class ConfigError extends Error {
+  override name = 'ConfigError';
+}
+
+export type Config = {
+  readonly port: number;
+  readonly publicDomain: string;
+  readonly trustedProxy: boolean;
+  readonly logLevel: string;
+  readonly dataDir: string;
+  readonly workspacesDir: string;
+  readonly artifactsDir: string;
+  readonly oauthSigningSecret: string;
+  readonly adminPasswordHash: string;
+  readonly ghToken: string;
+  readonly allowedOrigins: readonly string[];
+  readonly execSyncBudgetMs: number;
+  readonly execMaxDurationSec: number;
+};
+
+const DEFAULT_REDIRECT_HOSTS = 'gemini.google.com,aistudio.google.com,accounts.google.com,localhost,127.0.0.1';
+
+export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
+  const publicDomain = (env.PUBLIC_DOMAIN ?? '').trim().replace(/\/$/, '');
+  if (!publicDomain) throw new ConfigError('PUBLIC_DOMAIN is required');
+  let parsed: URL;
+  try {
+    parsed = new URL(publicDomain);
+  } catch {
+    throw new ConfigError('PUBLIC_DOMAIN must be an absolute URL');
+  }
+  if (parsed.protocol !== 'https:' && (env.NODE_ENV ?? '') === 'production') {
+    throw new ConfigError('PUBLIC_DOMAIN must use https in production');
+  }
+
+  const signingSecret = (env.OAUTH_SIGNING_SECRET ?? '').trim();
+  if (signingSecret.length < 32) throw new ConfigError('OAUTH_SIGNING_SECRET must be >= 32 characters');
+
+  const workspacesDir = normalizeDir(env.WORKSPACES_DIR ?? './workspaces');
+  const dataDir = normalizeDir(env.DATA_DIR ?? './data');
+  const artifactsDir = normalizeDir(env.ARTIFACTS_DIR ?? './data/artifacts');
+  assertNoOverlap(dataDir, workspacesDir, 'DATA_DIR');
+  assertNoOverlap(artifactsDir, workspacesDir, 'ARTIFACTS_DIR');
+
+  const port = toInt(env.PORT, 8787);
+  if (port <= 0 || port > 65535) throw new ConfigError('PORT is out of range');
+
+  const redirectHosts = splitList(env.OAUTH_ALLOWED_REDIRECT_HOSTS ?? DEFAULT_REDIRECT_HOSTS);
+  const allowedOrigins = [...new Set([parsed.origin, ...redirectHosts.map((h) => `https://${h}`), 'http://localhost', 'http://127.0.0.1'])];
+
+  return {
+    port,
+    publicDomain,
+    trustedProxy: toBool(env.TRUST_PROXY),
+    logLevel: env.LOG_LEVEL ?? 'info',
+    dataDir,
+    workspacesDir,
+    artifactsDir,
+    oauthSigningSecret: signingSecret,
+    adminPasswordHash: (env.ADMIN_PASSWORD_HASH ?? '').trim(),
+    ghToken: (env.GH_TOKEN ?? '').trim(),
+    allowedOrigins,
+    execSyncBudgetMs: clamp(toInt(env.EXEC_SYNC_BUDGET_MS, 12_000), 500, 15_000),
+    execMaxDurationSec: clamp(toInt(env.EXEC_MAX_DURATION_SEC, 300), 5, 3_600),
+  };
+}
+
+function normalizeDir(value: string): string {
+  return resolve(value).replace(/\\/g, '/');
+}
+
+function assertNoOverlap(a: string, b: string, label: string): void {
+  if (a === b || a.startsWith(b + '/') || b.startsWith(a + '/')) {
+    throw new ConfigError(`${label} must not overlap or nest inside WORKSPACES_DIR`);
+  }
+}
+
+function toInt(value: string | undefined, fallback: number): number {
+  const n = Number.parseInt(value ?? '', 10);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function toBool(value: string | undefined): boolean {
+  return value === '1' || value?.toLowerCase() === 'true';
+}
+
+function splitList(value: string): string[] {
+  return value.split(',').map((v) => v.trim()).filter((v) => v.length > 0);
+}
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, n));
+}
