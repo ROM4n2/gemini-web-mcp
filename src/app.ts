@@ -19,6 +19,7 @@ export type AppDeps = {
   readonly allowedRedirectHosts?: readonly string[];
   readonly limiter?: RateLimiter;
   readonly limits?: Partial<LimitConfig>;
+  readonly upstreamMcpUrl?: string;
   readonly ctx: ToolContext;
   readonly store?: ReturnType<typeof createOAuthStore>;
 };
@@ -163,6 +164,18 @@ export function createApp(deps: AppDeps): Hono {
     return c.json({ revoked: Boolean(rec) });
   });
 
+  const passthrough = async (c: Context): Promise<Response> => {
+    if (!deps.upstreamMcpUrl) return c.json({ error: 'not_configured' }, 503);
+    const up = await fetch(`${deps.upstreamMcpUrl}/mcp`, {
+      method: 'GET',
+      headers: { accept: c.req.header('accept') ?? 'text/event-stream' },
+      signal: AbortSignal.timeout(3_600_000),
+    });
+    return c.body(up.body as ReadableStream, up.status as 200);
+  };
+
+  app.get('/mcp', passthrough);
+
   app.post('/mcp', async (c) => {
     const blocked = limited(c, L.mcpPerMinute, L.mcpBurst);
     if (blocked) return blocked;
@@ -184,6 +197,20 @@ export function createApp(deps: AppDeps): Hono {
     const body = await safeBody(c);
     const denial = authorizeCall(body, record, store);
     if (denial) return c.json({ error: denial.error }, denial.status);
+      if (deps.upstreamMcpUrl) {
+      // 转发到本机执行器（经反向隧道到达），网关只做认证与策略，不碰用户文件
+      const upstream = await fetch(`${deps.upstreamMcpUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: c.req.header('accept') ?? 'application/json, text/event-stream',
+        },
+        body: JSON.stringify(body),
+      });
+      const text = await upstream.text();
+      c.header('content-type', upstream.headers.get('content-type') ?? 'application/json');
+      return c.body(text, upstream.status as 200);
+    }
     const server = createMcpServer(deps.ctx);
     const transport = createTransport();
     await server.connect(transport);
