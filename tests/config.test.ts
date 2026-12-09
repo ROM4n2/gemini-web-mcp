@@ -36,5 +36,5 @@ it('requires a token budget sized secret', () => {
 });
 it('requires ADMIN_PASSWORD_HASH in production (fail-closed)', () => {
   expect(() => loadConfig({ ...base, NODE_ENV: 'production' } as any)).toThrow(ConfigError);
-  expect(() => loadConfig({ ...base, NODE_ENV: 'production', ADMIN_PASSWORD_HASH: 'sha256:' + 'a'.repeat(64) } as any)).not.toThrow();
+  expect(() => loadConfig({ ...base, NODE_ENV: 'production', ADMIN_PASSWORD_HASH: 'scrypt:' + 'a'.repeat(32) + ':' + 'b'.repeat(64) } as any)).not.toThrow();
 });

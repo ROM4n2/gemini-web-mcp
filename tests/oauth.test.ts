@@ -6,7 +6,12 @@ import { b64url, verifyPkce } from '../src/auth/oauth.js';
 
 const PUBLIC = 'https://mcp.example.com';
 const PASSWORD = 'correct horse battery staple';
-const adminHash = `sha256:${createHash('sha256').update(PASSWORD).digest('hex')}`;
+const scryptHash = (password: string): string => {
+  const salt = randomBytes(16);
+  const key = scryptSync(password, salt, 32);
+  return 'scrypt:' + salt.toString('hex') + ':' + key.toString('hex');
+};
+const adminHash = scryptHash(PASSWORD);
 const ctx = createContext({ env: {}, workspacesRoot: '/tmp/ws' });
 const app = createApp({ publicDomain: PUBLIC, allowedOrigins: ['https://gemini.google.com'], adminPasswordHash: adminHash, signingSecret: 's'.repeat(40), ctx });
 
