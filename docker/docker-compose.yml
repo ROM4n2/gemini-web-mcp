@@ -14,22 +14,34 @@ services:
       DATA_DIR: /data
       ARTIFACTS_DIR: /data/artifacts
       WORKSPACES_DIR: /workspaces
-    expose:
-      - '8787'
+    ports:
+      # 仅绑定回环：nginx vhost 反代 127.0.0.1:8787（不对外暴露）
+      - '127.0.0.1:8787:8787'
     volumes:
       - mcp_data:/data
       - mcp_workspaces:/workspaces
     security_opt:
       - no-new-privileges:true
-      # bwrap 需要创建用户命名空间：默认 seccomp 会拦截
+      # bwrap 创建用户命名空间会被默认 seccomp 拦截
       - seccomp=unconfined
     cap_add:
       - SYS_ADMIN
+    logging:
+      driver: json-file
+      options:
+        max-size: '20m'
+        max-file: '3'
+    deploy:
+      resources:
+        limits:
+          cpus: '1.00'
+          memory: 512M
     healthcheck:
       test: ['CMD','node','-e',"fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 20s
 volumes:
   mcp_data:
   mcp_workspaces:

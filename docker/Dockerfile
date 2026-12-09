@@ -1,22 +1,32 @@
 # syntax=docker/dockerfile:1
-FROM node:22-bookworm-slim AS build
-WORKDIR /app
-COPY package.json package-lock.json .
-RUN npm ci --omit=dev --no-audit --no-fund && npm ci --no-audit --no-fund --include=dev
-COPY tsconfig.json .
-COPY src ./src
-RUN npx tsc -p tsconfig.json
+# 单阶段镜像：git/ripgrep/bubblewrap 与构建器、构建源码放在同一层链里，
+# 构建完成后在同一层删除源代码与 devDependencies —— 避免任何用户（含 gateway）读到源码或构建链。
+FROM node:22-bookworm-slim
 
-FROM node:22-bookworm-slim AS runtime
-ENV NODE_ENV=production
+ENV NODE_ENV=production \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    HUSKY=0
+
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates ripgrep bubblewrap && rm -rf /var/lib/apt/lists/*
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
-COPY package.json .
-RUN useradd -u 1001 -m gateway && mkdir -p /data /workspaces && chown -R gateway /data /workspaces
+
+# 构建期依赖（git/ripgrep/bwrap）+ 构建 + 清理必须放在同一个 RUN chained layer 内
+COPY package.json package-lock.json tsconfig.json tsconfig.build.json ./
+COPY src ./src
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates ripgrep bubblewrap \
+ && npm ci --no-audit --no-fund \
+ && npx tsc -p tsconfig.build.json \
+ && npm prune --omit=dev --no-audit --no-fund \
+ && rm -rf src tsconfig.json /root/.npm /var/lib/apt/lists/* \
+ && npm cache clean --force
+
+RUN useradd -u 1001 -m gateway \
+ && mkdir -p /data/artifacts /workspaces \
+ && chown -R gateway:gateway /data /workspaces /app
+
+COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+
 USER gateway
 EXPOSE 8787
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s CMD node -e "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD node -e "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["/usr/local/bin/entrypoint.sh"]
