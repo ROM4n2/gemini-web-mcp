@@ -9,5 +9,6 @@
 | H3 | diff 密钥扫描仅在 `publish_changes` 传 `workspace` 时执行 | 可选路径 | 让 `github_pr` 强制要求 workspace，或由服务端按 repo 反查 |
 | H4 | background artifact 日志未 scrub（仅返回值 scrub） | wrapper 直写 fd | wrapper 内套 `SecretScrubber` 或落盘后异步重写 |
 | H5 | 无 OAuth refresh_token 轮换 | 仅 authorization_code | 补 refresh_token grant + 家族重放吊销 |
-| H6 | `stage_change` 无审批人字段 | 单管理员模式 | 多用户时补 actor 记录（audit_logs） || H7 | 无 refresh_token grant | 令牌 1h 过期需重授权 | 补 refresh_token + 家族重放吊销 |
+| H6 | `stage_change` 无审批人字段 | 单管理员模式 | 多用户时补 actor 记录（audit_logs） |
+| H7 | 无 refresh_token grant | 令牌 1h 过期需重授权 | 补 refresh_token + 家族重放吊销 |
 | H8 | 应用层限速为单实例内存桶 | 多副本时各算各的 | 需要多副本时再引入独立 Redis（勿复用 harbor-redis） |
