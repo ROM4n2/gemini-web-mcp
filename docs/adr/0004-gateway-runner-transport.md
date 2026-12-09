@@ -1,13 +1,13 @@
 # ADR 0004 — 网关到执行器的传输拓扑
 
-- Status: Accepted
+- Status: Accepted（2026-12-09 修订：host 网络方案被否决，改为专用网络 + socat 中继）
 - Date: 2026-12-09
 
 ## Context
 
 目标形态是“Gemini → VPS 网关（认证/限速/审计）→ 本机 runner（工具真正在用户 PC 上执行）”。
 本机 runner 只监听 `127.0.0.1:9000`，通过 `ssh -R 127.0.0.1:9000:127.0.0.1:9000 vps1` 把端口映射到
-VPS 宿主的 loopback。网关此前运行在 docker bridge 网络（`ports: 127.0.0.1:8787:8787`），
+VPS **宿主** loopback。网关原先运行在 docker bridge 网络（`ports: 127.0.0.1:8787:8787`），
 容器内的 `127.0.0.1` 是容器自己的 loopback，**不是**宿主 loopback，因此
 `UPSTREAM_MCP_URL=http://127.0.0.1:9000` 永远连不上隧道 → fetch 失败 → Hono 返回裸 500。
 本地双进程复现（runner:9000 + gateway:8787 同机）转发完全正常（200 / 7 工具），
@@ -15,11 +15,16 @@ VPS 宿主的 loopback。网关此前运行在 docker bridge 网络（`ports: 12
 
 ## Decision
 
-1. gateway 改为 `network_mode: host`，容器 loopback 即宿主 loopback，可直接访问 `127.0.0.1:9000`。
-2. 同时引入 `HOST` 配置项（默认 `127.0.0.1`），compose 内显式 `HOST=127.0.0.1`：
-   host 网络下若仍监听 `0.0.0.0`，8787 会直接暴露到公网，绕过 nginx 的限速与 TLS。
-3. 转发加固（同属本 ADR 的行为契约）：
-   - 透传 `accept`、`content-type`、`mcp-session-id`（双向），不再丢弃会话头；
+1. **gateway 保持 bridge 网络，新增加一条专用 docker 网络** `gemini-web-mcp_runner_net`（`172.30.0.0/24`），
+   容器只接入该网络 + 发布 `127.0.0.1:8787`（vhost 反代用）。
+2. **宿主 systemd 单元 `gemini-runner-relay`**（`scripts/install-socat-relay.sh`）用 socat 把
+   `172.30.0.1:9000`（该专用网络的网关地址）转发到 `127.0.0.1:9000`（SSH 隧道）。
+   因此容器能碰到的宿主端口**只有 runner 这一个**；同机其它容器（harbor 等）不在该网络，摸不到。
+3. `HOST` 配置（默认 `127.0.0.1`）：bridge 模式下 compose 显式设 `HOST=0.0.0.0`（容器内监听），
+   对外暴露由 `ports: 127.0.0.1:8787:8787` 的绑定地址控制。**不要**在 bridge 模式下用 `HOST=127.0.0.1`
+   （容器 loopback 无法被端口映射转发）；也**不要**用 host 网络。
+4. 转发加固（行为契约）：
+   - 透传 `accept`、`content-type`、`mcp-session-id`（双向）；
    - **两个阶段都不许裸 500**：fetch 阶段与 body 消费阶段的失败统一映射为
      `502 {error:"upstream_unreachable", detail}` 或 `504 {error:"upstream_timeout"}`；
      上游非 2xx 原样透传状态码与 body；
@@ -30,20 +35,25 @@ VPS 宿主的 loopback。网关此前运行在 docker bridge 网络（`ports: 12
      依赖长连的部署应显式设 `UPSTREAM_TIMEOUT_MS=3600000`；
    - **GET /mcp 保持流式透传**（SSE 增量语义），该路径 body 阶段出错只能表现为流中断，属可接受降级；
    - 不向上游转发 `authorization`：runner 侧无认证需求，避免把 Bearer 令牌扩散到执行机日志。
-4. `scripts/smoke-upstream.mjs` 作为该链路的可复现验收：注册→授权→token→tools/list→tools/call→刷新，
-   任何一步失败即非零退出。
 
 ## Alternatives considered
 
-- **ssh `GatewayPorts clientspecified` + 绑定 docker bridge IP**（如 `-R 172.17.0.1:9000:...`，
-  容器经 `host.docker.internal` 访问）：保留 bridge 隔离，但要改 VPS sshd 全局策略，
-  且让“客户端可指定非 loopback 远端端口”，暴露面与运维复杂度都更高。
-- **容器内跑 socat/nginx 中转到 host-gateway**：多一层进程与镜像依赖，故障面更大，收益只是保住 bridge。
-- **保持 bridge 并用 `--add-host` + 隧道绑 0.0.0.0**：等于把 runner 端口暴露到公网，直接否决。
+- **host 网络**（本 ADR 的初版方案）：实现最省事，容器 loopback 直接等于宿主 loopback。
+  **已否决**：实测宿主 loopback 上还有 harbor 管理面（`127.0.0.1:8081/8444/8445/8446`）、
+  `docker-proxy`（8090/18080）、sing-box（8443）等服务；而工具进程是模型驱动的，
+  一旦被提示注入，就能横向探测/打击这些只信任 localhost 的服务。安全收益远超那一步复杂度。
+- **ssh `GatewayPorts clientspecified` + 隧道直接绑 `172.30.0.1`**：更少组件，但要改 VPS sshd 全局策略
+  （允许客户端绑非 loopback 端口），故障面与权限面都比“一个 socat 单元”大。
+- **容器内跑 socat/nginx 中转到 host-gateway**：多一层镜像依赖，收益只是省一个宿主单元。
 
 ## Consequences
 
-- 正向：链路简单、无额外进程；`HOST` 配置让“host 网络”不会顺带暴露公网；错误可诊断（502/504 + 根因）。
-- 负向：gateway 失去 bridge 网络隔离（vhost 早已 host 网络，边界主要由 nginx + 进程用户承担）；
-  compose 不再有 `ports` 映射，`docker ps` 里看不到端口，排障需看 `ss -ltnp`。
-- 运维：host 网络下 8787 的暴露完全依赖 `HOST=127.0.0.1`，属于**不能删的配置**（smoke 与部署手册都已标注）。
+- 正向：可达面收敛为“仅 gateway 容器 → 仅 runner 端口”；gateway 恢复 bridge 网络隔离；
+  `HOST` 语义明确（容器内 0.0.0.0 + 宿主侧 127.0.0.1 绑定）；错误可诊断（502/504 + 根因类别）。
+- 负向：多一个宿主 systemd 单元（socat，含 `DynamicUser`、`NoNewPrivileges`、`ProtectSystem=strict`）；
+  socat 本身是明文 TCP 中继（只跑在 docker0 专用网段，且目标是本机 loopback）。
+- 运维不变式（回归测试 `tests/compose.test.ts` 锁定）：
+  1. compose 不得出现 `network_mode: host`；
+  2. 必须存在 `runner_net` 与 `172.30.0.0/24`；
+  3. `ports` 必须是 `127.0.0.1:8787:8787`；
+  4. relay 单元必须绑 `172.30.0.1` 且带 `NoNewPrivileges=yes`。
