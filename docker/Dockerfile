@@ -20,9 +20,12 @@ RUN apt-get update \
  && rm -rf src tsconfig.json /root/.npm /var/lib/apt/lists/* \
  && npm cache clean --force
 
+# dist 与 node_modules 归 root 所有（go-w）：gateway 进程无法篡改自身代码
 RUN useradd -u 1001 -m gateway \
  && mkdir -p /data/artifacts /workspaces \
- && chown -R gateway:gateway /data /workspaces /app
+ && chown -R gateway:gateway /data /workspaces /app \
+ && chown -R root:root /app/dist /app/node_modules \
+ && chmod -R go-w /app/dist /app/node_modules
 
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
