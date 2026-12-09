@@ -66,7 +66,7 @@ it('allows anonymous DCR for trusted redirect hosts only', async () => {
   expect(evil.status).toBe(400);
   expect((evil.body as any).error).toBe('invalid_redirect_uri');
   expect((await json('/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'cli', redirect_uris: ['http://localhost:3000/cb'] }) })).status).toBe(201);
-  for (const uri of ['https://mcp.gemini.google.com/oauth/callback', 'https://accounts.google.com/oauth/callback', 'https://aistudio.google.com/mcp/cb']) {
+  for (const uri of ['https://mcp.gemini.google.com/oauth/callback', 'https://accounts.google.com/oauth/callback', 'https://aistudio.google.com/mcp/cb', 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-abc']) {
     expect((await json('/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'g', redirect_uris: [uri] }) })).status, uri).toBe(201);
   }
   expect((await json('/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'x', redirect_uris: ['https://notgoogle.com/cb'] }) })).status).toBe(400);
