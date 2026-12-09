@@ -22,7 +22,7 @@ VPS **宿主** loopback。网关原先运行在 docker bridge 网络（`ports: 1
    因此容器能碰到的宿主端口**只有 runner 这一个**。
    **关键前提（实测）**：宿主 ufw 默认 `deny incoming`，且 `ufw-before-input -j ufw-not-local` + 只放行
    80/443/32276，因此任何容器 → 宿主 IP 的连接默认被拒（**连网关自己也会被拒**）。所以安装脚本必须
-   按接口放行一条窄规则：`ufw allow in on br-<专用网络ID前12位> to any port 9000 proto tcp`。
+   按接口放行一条窄规则：`ufw allow in on br-<专用网络ID前12位> to 172.30.0.1 port 9000 proto tcp`。
    有了 `-i br-xxx` 限定，harbor（`172.18.0.0/16`）、cokernel（`172.19`）等其它网桥上的容器仍被拒绝。
 3. `HOST` 配置（默认 `127.0.0.1`）：bridge 模式下 compose 显式设 `HOST=0.0.0.0`（容器内监听），
    对外暴露由 `ports: 127.0.0.1:8787:8787` 的绑定地址控制。**不要**在 bridge 模式下用 `HOST=127.0.0.1`
@@ -62,4 +62,6 @@ VPS **宿主** loopback。网关原先运行在 docker bridge 网络（`ports: 1
   1. compose 不得出现 `network_mode: host`；
   2. 必须存在 `runner_net` 与 `172.30.0.0/24`；
   3. `ports` 必须是 `127.0.0.1:8787:8787`；
-  4. relay 单元必须绑 `172.30.0.1` 且带 `NoNewPrivileges=yes`。
+  4. relay 单元必须绑 `172.30.0.1` 且带 `NoNewPrivileges=yes`；
+  5. ufw 放行必须**同时限定接口与目的地址**（`in on br-*` + `to 172.30.0.1 port 9000`），
+     否则对其它网桥/其它宿主端口也生效（`tests/compose.test.ts` 与 `scripts/verify-live.sh` 双向锁定）。

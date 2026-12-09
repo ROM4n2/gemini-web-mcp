@@ -28,15 +28,19 @@ else
 fi
 rm -f /tmp/gwm-meta.$$
 
-printf '== listeners (host network) ==\n'
+printf '== listeners (bridge) ==\n'
 ss -ltnp 2>/dev/null | grep -q '127.0.0.1:8787' && ok 'gateway on 127.0.0.1:8787' || bad 'listener' '8787 not loopback-only'
 ss -ltnp 2>/dev/null | grep -qE '0.0.0.0:8787|\*:8787' && bad 'listener' '8787 exposed on all interfaces!' || ok '8787 not exposed on 0.0.0.0'
 
 printf '== firewall scoping for runner relay ==\n'
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
   RULE=$(ufw status 2>/dev/null | grep -c '9000/tcp' || true)
-  [ "${RULE:-0}" -ge 1 ] && ok 'ufw rule for 9000 present (interface-scoped)' || echo 'INFO no 9000 rule yet (M5 not enabled)'
-  ufw status 2>/dev/null | grep '9000/tcp' | grep -qv 'Anywhere' && ok 'ufw 9000 rule is not open to Anywhere' || true
+  [ "${RULE:-0}" -ge 1 ] && ok 'ufw rule for 9000 present' || echo 'INFO no 9000 rule yet (M5 not enabled)'
+  if ufw status 2>/dev/null | grep '9000/tcp' | grep -q ' on br-'; then
+    ok 'ufw 9000 rule is interface-scoped (br-*)'
+  elif [ "${RULE:-0}" -ge 1 ]; then
+    bad 'ufw 9000 rule' 'not interface-scoped — may be reachable from other bridges'
+  fi
 else
   echo 'INFO ufw inactive — check host firewall manually'
 fi
@@ -44,8 +48,9 @@ fi
 printf '== recent oauth errors (last 200 access lines) ==\n'
 LOG=/srv/gemini-web-mcp/logs/mcp-access.log
 if [ -f "$LOG" ]; then
-  BAD=$(tail -200 "$LOG" | grep -c 'POST /oauth/token HTTP/1.1" 400' || true)
-  [ "${BAD:-0}" -eq 0 ] && ok 'no token 400 in last 200 requests' || bad 'token 400s' "$BAD in last 200 lines"
+  # 协议版本无关（经 nginx 时 Gemini 多用 HTTP/2）：统计 token 端点的 4xx
+  BAD=$(tail -200 "$LOG" | grep -cE 'POST /oauth/token [^"]*" 4[0-9][0-9] ' || true)
+  [ "${BAD:-0}" -eq 0 ] && ok 'no token 4xx in last 200 requests' || bad 'token 4xx' "$BAD in last 200 lines"
 else
   bad 'access log' "$LOG missing"
 fi

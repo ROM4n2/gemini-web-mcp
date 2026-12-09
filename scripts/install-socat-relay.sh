@@ -55,10 +55,10 @@ else
 fi
 rm -f "$TMP"
 
-# 宿主 ufw 默认 deny incoming：必须只对“专用网桥接口 + 9000/tcp”放行，
+# 宿主 ufw 默认 deny incoming：必须只对“专用网桥接口 + 目标 172.30.0.1 + 9000/tcp”放行，
 # 这样只有 gateway 容器能连中继，harbor/cokernel 等其他网桥上的容器仍被拒（ADR 0004 不变式）。
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
-  ufw allow in on "$IFACE" to any port "$LISTEN_PORT" proto tcp comment 'gwm runner relay' >/dev/null
+  ufw allow in on "$IFACE" to "$LISTEN_IP" port "$LISTEN_PORT" proto tcp comment 'gwm runner relay' >/dev/null
   echo "ufw: allow in on $IFACE -> :$LISTEN_PORT"
 else
   echo "WARN ufw not active — ensure host firewall allows $IFACE:$LISTEN_PORT only"

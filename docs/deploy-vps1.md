@@ -65,9 +65,10 @@ ssh vps1 'cd /srv/gemini-web-mcp && docker compose up -d --force-recreate gatewa
 # 3) 验收（只读，失败非零退出）
 ssh vps1 'bash -s' < scripts/verify-live.sh
 
-# 4) 全链路冒烟（需要管理员口令；会新增一条 DCR client 记录）
-ssh vps1 'GWM_BASE_URL=https://mcp.<domain> GWM_ADMIN_PASSWORD=$(cat /root/.gwm-admin-secret | sed "s/^ADMIN_PASSWORD=//") node -e "1" || true'
-# 更简单：把 scripts/smoke-upstream.mjs 复制到 VPS 后用 node 跑
+# 4) 全链路冒烟：在本机跑（脚本要 Node ≥22；口令从 VPS 读入环境变量，不落盘不打印）
+GWM_BASE_URL=https://mcp.<domain> \
+GWM_ADMIN_PASSWORD="$(ssh vps1 'sed -n "s/^ADMIN_PASSWORD=//p" /root/.gwm-admin-secret')" \
+node scripts/smoke-upstream.mjs
 ```
 
 回滚（30 秒内，不需要重建镜像）：
