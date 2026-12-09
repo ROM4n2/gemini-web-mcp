@@ -6,7 +6,7 @@
 
 - VPS1：`/srv/gemini-web-mcp/`（git clone 本仓库 `main` 分支）
 - 生成密钥：`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
-- `.env` 必填：`PUBLIC_DOMAIN=https://mcp.<domain>`、`OAUTH_SIGNING_SECRET`、`GH_TOKEN`（fine-grained，仅目标仓库 Contents RW）、`ADMIN_PASSWORD_HASH`
+- `.env` 必填：`PUBLIC_DOMAIN=https://mcp.<domain>`、`OAUTH_SIGNING_SECRET`、`GH_TOKEN`（fine-grained，仅目标仓库 Contents RW）、`ADMIN_PASSWORD_HASH`；因本仓库 nginx 用 `$remote_addr` 覆盖 `X-Forwarded-For`，请设 `TRUST_PROXY=true`（否则按真实 IP 分桶失效，登录会退化成全局 5 次/分钟）
 
 ## 步骤
 
