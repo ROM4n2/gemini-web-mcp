@@ -33,7 +33,7 @@ export function createApp(deps: AppDeps): Hono {
   const cookieValue = (): string => createHmac('sha256', deps.signingSecret).update('admin').digest('hex');
   const limiter = deps.limiter ?? new RateLimiter();
   const L = { ...LIMITS, ...(deps.limits ?? {}) };
-  const redirectHosts = deps.allowedRedirectHosts ?? ['gemini.google.com', 'aistudio.google.com', 'accounts.google.com', 'localhost', '127.0.0.1'];
+  const redirectHosts = deps.allowedRedirectHosts ?? ['google.com', 'googleapis.com', 'localhost', '127.0.0.1'];
   const clientKey = (c: Context): string => {
     if (deps.trustProxy) {
       const xff = c.req.header('x-forwarded-for');
@@ -84,6 +84,8 @@ export function createApp(deps: AppDeps): Hono {
     // 但 redirect_uri 必须指向受信客户端域，否则授权页会把 code 送到第三方。
     const rejected = uris.filter((u) => !isAllowedRedirect(u, redirectHosts));
     if (rejected.length > 0) {
+      // 诊断用：Google 端真实使用的重定向 URI 可能变化，记录被拒的值（URL 本身不含秘密）
+      console.warn(`[oauth] rejected redirect_uris: ${JSON.stringify(rejected)}`);
       return c.json({ error: 'invalid_redirect_uri', detail: `not allowed: ${rejected.join(', ')}` }, 400);
     }
     try {
@@ -170,9 +172,15 @@ export function isAllowedRedirect(uri: string, hosts: readonly string[]): boolea
   try { u = new URL(uri); } catch { return false; }
   if (u.hash) return false;
   const host = u.hostname.toLowerCase();
-  const schemeOk = u.protocol === 'https:' || ((host === 'localhost' || host === '127.0.0.1') && u.protocol === 'http:');
+  const isLoopback = host === 'localhost' || host === '127.0.0.1';
+  const schemeOk = u.protocol === 'https:' || (isLoopback && u.protocol === 'http:');
   if (!schemeOk) return false;
-  return hosts.map((h) => h.toLowerCase()).includes(host);
+  if (isLoopback) return hosts.some((h) => h.toLowerCase() === 'localhost' || h.toLowerCase() === '127.0.0.1');
+  // Google 各产品回调域名可能细分（gemini./accounts./aistudio.），因此按后缀匹配受信顶级域
+  return hosts.some((h) => {
+    const allowed = h.toLowerCase();
+    return host === allowed || host.endsWith('.' + allowed);
+  });
 }
 
 function isAllowedOrigin(origin: string, allowed: readonly string[]): boolean {
