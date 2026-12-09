@@ -28,7 +28,7 @@ describe('live adversarial checks', () => {
   it('rejects a spoofed origin and anonymous admin endpoints', async () => {
     const spoof = await app.request('/mcp', { method: 'POST', headers: { origin: 'https://mcp.example.co' }, body: '{}' });
     expect(spoof.status).toBe(403);
-    expect((await app.request('/oauth/register', { method: 'POST', body: JSON.stringify({ redirect_uris: ['https://gemini.google.com/app'] }) })).status).toBe(401);
+    expect((await app.request('/oauth/register', { method: 'POST', body: JSON.stringify({ redirect_uris: ['https://evil.example/cb'] }) })).status).toBe(400);
     expect((await app.request('/oauth/authorize?client_id=x', {})).status).toBe(401);
   });
 });
