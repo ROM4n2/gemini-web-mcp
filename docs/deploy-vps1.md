@@ -33,3 +33,12 @@
 
 - `WORKSPACES_DIR` 只放参与仓库；`DATA_DIR` 与它不得重叠（启动即校验）。
 - `publish_changes` 拦截 `main`/`master`/`trunk`；分支合并仍需你本地 `--ff-only`。
+## 实测部署记录（2026-12-09）
+
+- **bwrap 在 Docker 内不可用**：即使 `seccomp=unconfined` + `cap_add: SYS_ADMIN`（甚至 `--privileged` 之外的情况）都会在 `make / slave` 处失败；容器内 uid 不在宿主 userns 中。
+  - 试过：`--unshare-user`、uid 0、`ALL` caps、`rslave` 挂载 —— 只有 `--privileged` 能让 bwrap 工作。
+  - 决策：**不为此开 privileged**（容器逃逸面 > 收益）。部署时 `SANDBOX_STRICT_ISOLATION=false`，`shell_exec` 运行在无额外隔离的容器内（仍有：容器边界、env 白名单、路径围栏、网络默认关闭靠容器网络），工具输出会显式标注 `sandbox: none`。
+  - 后续可选：独立的 `isolated-runner` 宿主机 systemd 单元（非容器）跑 bwrap，见 hardening backlog。
+- vhost 增加：`/var/log/nginx` 挂载到 `./logs`（fail2ban 读取 `mcp-error.log`），以及 `127.0.0.1:8449` 健康检查 server（避免 PROXY protocol 噪声）。
+- fail2ban jail：`/etc/fail2ban/jail.d/mcp-limit-req.local`（filter `nginx-limit-req`，logpath `./logs/mcp-error.log`）。
+- 管理口令：`/root/.gwm-admin-secret`（600），首次登录后建议轮换并删除该文件。
