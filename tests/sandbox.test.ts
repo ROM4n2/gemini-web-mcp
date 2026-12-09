@@ -28,8 +28,11 @@ describe.skipIf(!hasBwrap)('bwrap sandbox (Linux only)', () => {
   it('hides /home, /root and /data from the sandbox view', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gwm-bwrap-'));
     try {
-      const probe = await runCommand({ cwd: dir, command: ['sh', '-c', 'ls /home 2>&1 | wc -l'], timeoutMs: 10_000 }, process.env);
-      expect(probe.exitCode).toBe(0);
+      for (const hidden of ['/home', '/root', '/data']) {
+        const probe = await runCommand({ cwd: dir, command: ['sh', '-c', `ls -A ${hidden} 2>/dev/null | wc -l`], timeoutMs: 10_000 }, process.env);
+        expect(probe.exitCode, hidden).toBe(0);
+        expect(probe.stdout.trim(), hidden).toBe('0');
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
