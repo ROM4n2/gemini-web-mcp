@@ -14,7 +14,8 @@
     "test:watch": "vitest",
     "dev": "node --env-file-if-exists=.env --import tsx src/index.ts",
     "start": "node --env-file-if-exists=.env dist/index.js",
-    "smoke": "pwsh -NoProfile -File scripts/smoke.ps1"
+    "smoke": "pwsh -NoProfile -File scripts/smoke.ps1",
+    "runner": "node dist/runner.js"
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",

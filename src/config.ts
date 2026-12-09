@@ -18,12 +18,15 @@ export type Config = {
   readonly allowedOrigins: readonly string[];
   readonly execSyncBudgetMs: number;
   readonly execMaxDurationSec: number;
+  readonly upstreamMcpUrl?: string;
+  readonly runnerMode: boolean;
 };
 
 const DEFAULT_REDIRECT_HOSTS = 'gemini.google.com,aistudio.google.com,accounts.google.com,localhost,127.0.0.1';
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
-  const publicDomain = (env.PUBLIC_DOMAIN ?? '').trim().replace(/\/$/, '');
+  const runnerModeEarly = (env.MCP_ROLE ?? '').toLowerCase() === 'runner';
+  const publicDomain = (env.PUBLIC_DOMAIN ?? (runnerModeEarly ? 'http://127.0.0.1:9000' : '')).trim().replace(/\/$/, '');
   if (!publicDomain) throw new ConfigError('PUBLIC_DOMAIN is required');
   let parsed: URL;
   try {
@@ -50,6 +53,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new ConfigError('ADMIN_PASSWORD_HASH is required in production (admin login is the OAuth consent gate)');
   }
 
+  const runnerMode = runnerModeEarly;
+  const upstreamRaw = (env.UPSTREAM_MCP_URL ?? '').trim();
+  const upstreamMcpUrl = upstreamRaw ? upstreamRaw.replace(/\/$/, '') : undefined;
+
   const port = toInt(env.PORT, 8787);
   if (port <= 0 || port > 65535) throw new ConfigError('PORT is out of range');
 
@@ -70,6 +77,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     allowedOrigins,
     execSyncBudgetMs: clamp(toInt(env.EXEC_SYNC_BUDGET_MS, 12_000), 500, 15_000),
     execMaxDurationSec: clamp(toInt(env.EXEC_MAX_DURATION_SEC, 300), 5, 3_600),
+    runnerMode,
+    ...(upstreamMcpUrl ? { upstreamMcpUrl } : {}),
   };
 }
 
