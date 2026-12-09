@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bwrapAvailable, runCommand, sandboxArgv } from '../src/core/execRunner.js';
 
-const hasBwrap = bwrapAvailable() && process.env.GWM_DISABLE_SANDBOX !== '1';
+// 该文件专门验证 bwrap：必须绕过 vitest 全局的 GWM_DISABLE_SANDBOX=1
+delete process.env.GWM_DISABLE_SANDBOX;
+const hasBwrap = bwrapAvailable();
 
 describe.skipIf(!hasBwrap)('bwrap sandbox (Linux only)', () => {
   it('runs git and node with the narrowed mount set', async () => {
