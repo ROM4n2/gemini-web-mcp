@@ -19,7 +19,11 @@ VPS **宿主** loopback。网关原先运行在 docker bridge 网络（`ports: 1
    容器只接入该网络 + 发布 `127.0.0.1:8787`（vhost 反代用）。
 2. **宿主 systemd 单元 `gemini-runner-relay`**（`scripts/install-socat-relay.sh`）用 socat 把
    `172.30.0.1:9000`（该专用网络的网关地址）转发到 `127.0.0.1:9000`（SSH 隧道）。
-   因此容器能碰到的宿主端口**只有 runner 这一个**；同机其它容器（harbor 等）不在该网络，摸不到。
+   因此容器能碰到的宿主端口**只有 runner 这一个**。
+   **关键前提（实测）**：宿主 ufw 默认 `deny incoming`，且 `ufw-before-input -j ufw-not-local` + 只放行
+   80/443/32276，因此任何容器 → 宿主 IP 的连接默认被拒（**连网关自己也会被拒**）。所以安装脚本必须
+   按接口放行一条窄规则：`ufw allow in on br-<专用网络ID前12位> to any port 9000 proto tcp`。
+   有了 `-i br-xxx` 限定，harbor（`172.18.0.0/16`）、cokernel（`172.19`）等其它网桥上的容器仍被拒绝。
 3. `HOST` 配置（默认 `127.0.0.1`）：bridge 模式下 compose 显式设 `HOST=0.0.0.0`（容器内监听），
    对外暴露由 `ports: 127.0.0.1:8787:8787` 的绑定地址控制。**不要**在 bridge 模式下用 `HOST=127.0.0.1`
    （容器 loopback 无法被端口映射转发）；也**不要**用 host 网络。
@@ -50,8 +54,10 @@ VPS **宿主** loopback。网关原先运行在 docker bridge 网络（`ports: 1
 
 - 正向：可达面收敛为“仅 gateway 容器 → 仅 runner 端口”；gateway 恢复 bridge 网络隔离；
   `HOST` 语义明确（容器内 0.0.0.0 + 宿主侧 127.0.0.1 绑定）；错误可诊断（502/504 + 根因类别）。
-- 负向：多一个宿主 systemd 单元（socat，含 `DynamicUser`、`NoNewPrivileges`、`ProtectSystem=strict`）；
-  socat 本身是明文 TCP 中继（只跑在 docker0 专用网段，且目标是本机 loopback）。
+- 负向：多一个宿主 systemd 单元（socat，含 `DynamicUser`、`NoNewPrivileges`、`ProtectSystem=strict`）
+  + 一条按接口限定的 ufw 放行规则；socat 本身是明文 TCP 中继（只跑在专用网段，目标是本机 loopback）。
+- 网络安全前提已实测复核：`172.30.0.0/24` 与现有网段（172.17/172.18/172.19/172.20）不冲突；
+  从 `compose_harbor-net` 容器访问宿主 IP 上的临时监听 = BLOCKED，证明接口限定规则是必要且有效的。
 - 运维不变式（回归测试 `tests/compose.test.ts` 锁定）：
   1. compose 不得出现 `network_mode: host`；
   2. 必须存在 `runner_net` 与 `172.30.0.0/24`；

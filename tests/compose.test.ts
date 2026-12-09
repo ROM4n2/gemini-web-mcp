@@ -22,5 +22,7 @@ describe('deployment topology guard (ADR 0004)', () => {
     expect(relay).toMatch(/172\.30\.0\.1/);
     expect(relay).toMatch(/TCP:\$UPSTREAM|127\.0\.0\.1:9000/);
     expect(relay).toMatch(/NoNewPrivileges=yes/);
+    // 宿主 ufw 默认 deny incoming：必须按专用网桥接口放行，否则网关自己也被拒
+    expect(relay).toMatch(/ufw allow in on "\$IFACE" to any port "\$LISTEN_PORT"/);
   });
 });

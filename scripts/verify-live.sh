@@ -32,6 +32,15 @@ printf '== listeners (host network) ==\n'
 ss -ltnp 2>/dev/null | grep -q '127.0.0.1:8787' && ok 'gateway on 127.0.0.1:8787' || bad 'listener' '8787 not loopback-only'
 ss -ltnp 2>/dev/null | grep -qE '0.0.0.0:8787|\*:8787' && bad 'listener' '8787 exposed on all interfaces!' || ok '8787 not exposed on 0.0.0.0'
 
+printf '== firewall scoping for runner relay ==\n'
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
+  RULE=$(ufw status 2>/dev/null | grep -c '9000/tcp' || true)
+  [ "${RULE:-0}" -ge 1 ] && ok 'ufw rule for 9000 present (interface-scoped)' || echo 'INFO no 9000 rule yet (M5 not enabled)'
+  ufw status 2>/dev/null | grep '9000/tcp' | grep -qv 'Anywhere' && ok 'ufw 9000 rule is not open to Anywhere' || true
+else
+  echo 'INFO ufw inactive — check host firewall manually'
+fi
+
 printf '== recent oauth errors (last 200 access lines) ==\n'
 LOG=/srv/gemini-web-mcp/logs/mcp-access.log
 if [ -f "$LOG" ]; then

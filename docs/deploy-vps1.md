@@ -31,12 +31,16 @@
 - 为什么不能直接用 `UPSTREAM_MCP_URL=http://127.0.0.1:9000`：bridge 网络下容器内 `127.0.0.1` 是容器自己（旧 500 根因）。
 - 为什么不改 host 网络：宿主 loopback 还有 harbor 管理面（8081/8444/8445/8446）、docker-proxy（8090/18080）、
   sing-box（8443）；模型驱动的工具进程一旦被注入就能横向探测这些“只信 localhost”的服务（ADR 0004 已否决）。
-- 安装中继（幂等，VPS 已装 socat）：
+- 安装中继（幂等，VPS 已装 socat；**必须在 compose up 之后执行**，因为要解析专用网桥接口名）：
 
   ```bash
   scp scripts/install-socat-relay.sh vps1:/tmp/ && ssh vps1 'bash /tmp/install-socat-relay.sh'
-  # 自定义：GWM_RELAY_LISTEN_IP / GWM_RELAY_LISTEN_PORT / GWM_RELAY_UPSTREAM
+  # 自定义：GWM_RELAY_LISTEN_IP / GWM_RELAY_LISTEN_PORT / GWM_RELAY_UPSTREAM / GWM_RELAY_NETWORK
   ```
+
+- 宿主机防火墙是 `ufw default deny incoming`，只放行 80/443/32276。容器访问宿主 IP 默认被拒（**含网关自己**），
+  所以脚本会加一条**仅按接口**的窄规则：`ufw allow in on br-<runner_net前12位> to any port 9000 proto tcp`。
+  其它网桥（harbor 172.18、cokernel 172.19）上的容器仍无法访问该端口——这正是我们与 host 网络方案的核心差别。
 
 - compose 不变式：`runner_net` 专用网络（`172.30.0.0/24`）、`HOST=0.0.0.0`（容器内）、
   `ports: 127.0.0.1:8787:8787`、**禁止** `network_mode: host`（`tests/compose.test.ts` 会拦）。
