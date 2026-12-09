@@ -13,7 +13,7 @@ WORKDIR /app
 COPY package.json package-lock.json tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates ripgrep bubblewrap \
+ && apt-get install -y --no-install-recommends git ca-certificates ripgrep bubblewrap build-essential python3 \
  && npm ci --no-audit --no-fund \
  && npx tsc -p tsconfig.build.json \
  && npm prune --omit=dev --no-audit --no-fund \
