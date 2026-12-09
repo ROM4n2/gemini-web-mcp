@@ -150,6 +150,7 @@ export function createApp(deps: AppDeps): Hono {
       return c.json({ access_token: issued.access, refresh_token: issued.refresh, token_type: 'Bearer', expires_in: issued.expiresIn, scope: rec.scope });
     } catch (err) {
       const e = err as OAuthError;
+      console.warn(`[oauth] token error: ${e.code} (${e.message})`);
       return c.json({ error: e.code ?? 'invalid_grant', error_description: e.message }, 400);
     }
   });
