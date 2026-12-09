@@ -36,3 +36,14 @@ describe('non-destructive checkpoints', () => {
     expect((await git(repo, ['status', '--porcelain'])).stdout).toContain('a.txt');
   });
 });
+describe('repo url guard', () => {
+  it('accepts https and git@ forms, rejects credentials and local paths', async () => {
+    const { assertSafeRepoUrl } = await import('../src/core/gitSnapshot.js');
+    expect(() => assertSafeRepoUrl('https://github.com/ROM4n2/gemini-web-mcp.git')).not.toThrow();
+    expect(() => assertSafeRepoUrl('https://github.com/ROM4n2/gemini-web-mcp')).not.toThrow();
+    expect(() => assertSafeRepoUrl('git@github.com:ROM4n2/gemini-web-mcp.git')).not.toThrow();
+    for (const bad of ['file:///etc', 'ssh://host/x', 'https://user:pass@github.com/a/b.git', '/srv/gemini-web-mcp', 'https://github.com/a/b/../../etc']) {
+      expect(() => assertSafeRepoUrl(bad), bad).toThrow();
+    }
+  });
+});
