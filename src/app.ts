@@ -150,11 +150,6 @@ export function authorizeCall(body: Record<string, unknown>, record: { scope: st
 
 function verifyAdminPassword(password: string, hash: string): boolean {
   if (!hash) return false;
-  if (hash.startsWith('sha256:')) {
-    const expected = Buffer.from(hash.slice(7), 'hex');
-    const actual = createHash('sha256').update(password).digest();
-    return expected.length === actual.length && tsEqual(expected, actual);
-  }
   if (hash.startsWith('scrypt:')) {
     const [, saltHex, keyHex] = hash.split(':');
     if (!saltHex || !keyHex) return false;
