@@ -54,7 +54,7 @@ const clip = (text: string, max = 4000): string => (text.length > max ? `${text.
 export const shellExecTool: ToolDefinition = {
   name: 'shell_exec',
   title: 'Run a bounded command',
-  description: 'Run one argv command (no shell). sync mode runs a single process inside the sandbox wrapper and kills it on timeout (no restart). background mode starts a detached job that keeps running. Network is off unless allow_network and bwrap are available.',
+  description: 'Run one argv command (no shell). sync mode runs a single process inside the sandbox wrapper and kills it on timeout (no restart). background mode starts a detached job that keeps running. Network is always off inside the sandbox (no model-controlled opt-in).',
   requiredScope: 'write',
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   input,

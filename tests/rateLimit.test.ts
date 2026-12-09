@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LIMITS, RateLimiter } from '../src/core/rateLimit.js';
+import { LIMITS, MAX_BUCKETS, RateLimiter } from '../src/core/rateLimit.js';
 
 describe('token bucket limiter', () => {
   it('allows up to the burst then refills over time', () => {
@@ -29,4 +29,13 @@ describe('token bucket limiter', () => {
     expect(LIMITS.adminLoginPerMinute).toBeLessThanOrEqual(10);
     expect(LIMITS.oauthTokenBurst).toBeLessThanOrEqual(10);
   });
+});
+it('caps the bucket map under a spoofed-IP flood', () => {
+  let t = 0;
+  const rl = new RateLimiter(() => t);
+  for (let i = 0; i < MAX_BUCKETS + 500; i += 1) {
+    t += 1;
+    rl.take('ip-' + i, 5, 5);
+  }
+  expect(rl.size).toBeLessThanOrEqual(MAX_BUCKETS);
 });
