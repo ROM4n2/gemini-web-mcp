@@ -58,7 +58,12 @@ export function createApp(deps: AppDeps): Hono {
     return a.length === b.length && tsEqual(a, b);
   };
 
-  app.get('/', (c) => c.json({ name: SERVER_NAME, version: SERVER_VERSION, mcp: '/mcp', health: '/healthz' }));
+  app.get('/', (c) => {
+    if (isAdmin(c)) {
+      return c.html(portalPage(true));
+    }
+    return c.html(portalPage(false));
+  });
   app.get('/healthz', (c) => c.json({ status: 'ok', version: SERVER_VERSION }));
   app.get('/.well-known/oauth-protected-resource', (c) => c.json(protectedResourceMetadata(deps.publicDomain)));
   app.get('/.well-known/oauth-authorization-server', (c) => c.json(authorizationServerMetadata(deps.publicDomain)));
@@ -211,6 +216,14 @@ function verifyAdminPassword(password: string, hash: string): boolean {
     return tsEqual(expected, actual);
   }
   return false;
+}
+
+function portalPage(authed: boolean): string {
+  const body = authed
+    ? '<p>已登录。回到 Gemini 里添加 Connector，URL 填：</p><code>https://mcp.xn--my-qc1d4t.world/mcp</code><p style="color:#555">浏览器弹出的授权页会自动通过，不会再次要密码。</p>'
+    : `<p>这是你自己的 MCP 网关管理员入口。输入口令登录后，回到 Gemini 添加 Connector。</p>
+<form onsubmit="event.preventDefault();fetch('/admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:this.p.value})}).then(r=>r.ok?location.reload():alert('口令错误'))"><input name=p type=password placeholder="管理员口令" autofocus style="padding:.6rem;width:100%"><button style="margin-top:.6rem;padding:.6rem 1.2rem">登录</button></form>`;
+  return `<!doctype html><meta charset=utf-8><title>${SERVER_NAME}</title><meta name=viewport content="width=device-width,initial-scale=1"><body style="font-family:system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem"><h2>${SERVER_NAME}</h2><p style="color:#555">MCP endpoint: <code>/mcp</code></p>${body}</body>`;
 }
 
 function loginPage(q: Record<string, string | undefined>): string {
