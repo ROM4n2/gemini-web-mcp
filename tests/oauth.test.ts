@@ -73,6 +73,18 @@ it('allows anonymous DCR for trusted redirect hosts only', async () => {
   expect((await json('/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'x', redirect_uris: ['https://google.com.evil.example/cb'] }) })).status).toBe(400);
 });
 
+it('rejects forged and malformed admin cookies', async () => {
+  for (const cookie of ['gwm_admin=deadbeef', 'gwm_admin=', 'gwm_admin=123.abc', 'other=1']) {
+    expect((await json('/oauth/authorize?client_id=x', { headers: { cookie } })).status, cookie).toBe(401);
+  }
+});
+
+it('logging out clears the cookie', async () => {
+  const res = await app.request('/admin/logout', { redirect: 'manual' });
+  expect(res.status).toBe(302);
+  expect(res.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+});
+
 it('still requires admin login at the authorize step', async () => {
   expect((await json('/oauth/authorize?client_id=x', {})).status).toBe(401);
 });

@@ -30,7 +30,22 @@ export function createApp(deps: AppDeps): Hono {
   const store = deps.store ?? createOAuthStore();
   const resource = `${deps.publicDomain}/mcp`;
   const adminEnabled = deps.adminEnabled ?? deps.adminPasswordHash.length > 0;
-  const cookieValue = (): string => createHmac('sha256', deps.signingSecret).update('admin').digest('hex');
+  const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+  const macro = (payload: string): string => createHmac('sha256', deps.signingSecret).update('admin').update(payload).digest('hex');
+  const cookieValue = (): string => {
+    const iat = String(Date.now());
+    return `${iat}.${macro(iat)}`;
+  };
+  const cookieValid = (raw: string): boolean => {
+    const [iat, mac] = raw.split('.');
+    if (!iat || !mac) return false;
+    const issued = Number(iat);
+    if (!Number.isFinite(issued) || Date.now() - issued > SESSION_TTL_MS) return false;
+    const expected = macro(iat);
+    const a = Buffer.from(mac);
+    const b = Buffer.from(expected);
+    return a.length === b.length && tsEqual(a, b);
+  };
   const limiter = deps.limiter ?? new RateLimiter();
   const L = { ...LIMITS, ...(deps.limits ?? {}) };
   const redirectHosts = deps.allowedRedirectHosts ?? ['google.com', 'googleapis.com', 'localhost', '127.0.0.1'];
@@ -51,11 +66,11 @@ export function createApp(deps: AppDeps): Hono {
   const isAdmin = (c: Context): boolean => {
     if (!adminEnabled) return true;
     const raw = c.req.header('cookie') ?? '';
-    const match = new RegExp(`${COOKIE}=([a-f0-9]+)`).exec(raw);
-    if (!match) return false;
-    const a = Buffer.from(match[1] ?? '');
-    const b = Buffer.from(cookieValue());
-    return a.length === b.length && tsEqual(a, b);
+    for (const part of raw.split(';')) {
+      const [k, v] = part.trim().split('=');
+      if (k === COOKIE && v) return cookieValid(v);
+    }
+    return false;
   };
 
   app.get('/', (c) => {
@@ -78,6 +93,11 @@ export function createApp(deps: AppDeps): Hono {
     }
     c.header('Set-Cookie', `${COOKIE}=${cookieValue()}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=43200`);
     return c.json({ ok: true });
+  });
+
+  app.get('/admin/logout', (c) => {
+    c.header('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0`);
+    return c.redirect('/');
   });
 
   app.post('/oauth/register', async (c) => {
