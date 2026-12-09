@@ -100,7 +100,7 @@ export function authorizationServerMetadata(publicDomain: string) {
     registration_endpoint: `${publicDomain}/oauth/register`,
     revoke_endpoint: `${publicDomain}/oauth/revoke`,
     code_challenge_methods_supported: ['S256'],
-    token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
+    token_endpoint_auth_methods_supported: ['none'],
     grant_types_supported: ['authorization_code', 'refresh_token'],
     scopes_supported: ['mcp:tools', 'mcp:read', 'mcp:write'],
   };
