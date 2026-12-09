@@ -57,7 +57,17 @@ export async function rollbackTo(repo: string, checkpointId: string): Promise<vo
 }
 
 /** Clone if absent, otherwise fast-forward only. Never forces, never rewrites history. */
+/** 只接受无凭据的 https:// 与 git@host:owner/repo 两种形式，拒绝 file://、ssh:// 及内嵌用户名口令 */
+export function assertSafeRepoUrl(repoUrl: string): void {
+  const okHttps = /^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[\w.\-/]+\.git$/.test(repoUrl) || /^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[\w.\-/]+$/.test(repoUrl);
+  const okSsh = /^git@[A-Za-z0-9.-]+:[\w.\-/]+(\.git)?$/.test(repoUrl);
+  if (!okHttps && !okSsh) throw new Error('repo_url must be an https git URL without credentials, or git@host:owner/repo');
+  if (/^https?:\/\/[^/]*@/.test(repoUrl)) throw new Error('repo_url must not embed credentials');
+  if (repoUrl.includes('..')) throw new Error('repo_url must not contain ..');
+}
+
 export async function syncRepo(repo: string, repoUrl: string, branch?: string): Promise<string> {
+  assertSafeRepoUrl(repoUrl);
   if (!existsSync(join(repo, '.git'))) {
     mkdirSync(repo, { recursive: true });
     const args = ['clone', '--quiet', ...(branch ? ['--branch', branch] : []), repoUrl, repo];
