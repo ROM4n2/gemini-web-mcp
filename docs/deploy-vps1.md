@@ -42,3 +42,12 @@
 - vhost 增加：`/var/log/nginx` 挂载到 `./logs`（fail2ban 读取 `mcp-error.log`），以及 `127.0.0.1:8449` 健康检查 server（避免 PROXY protocol 噪声）。
 - fail2ban jail：`/etc/fail2ban/jail.d/mcp-limit-req.local`（filter `nginx-limit-req`，logpath `./logs/mcp-error.log`）。
 - 管理口令：`/root/.gwm-admin-secret`（600），首次登录后建议轮换并删除该文件。
+### Gemini Connector 互操作要点（实测坑）
+
+接入 `gemini.google.com` 的 Connected Apps 时，以下三点缺一不可，都是实测踩出来的：
+
+1. **DCR 必须公开**：Gemini 的机器调用没有管理员 cookie，`/oauth/register` 不能要求登录。
+2. **回调域名是 `*.googleusercontent.com`**：Google 实际发送 `https://oauth-redirect[-sandbox|-test].googleusercontent.com/{r|a}/user_bound_custom-mcp-<id>`，只放行 `google.com` 会 400，UI 报“服务器拒绝了 Google 重定向网址”。
+3. **token 端点必须接受 `application/x-www-form-urlencoded`**：RFC 6749 标准客户端都这么发，只解析 JSON 会 400，Google 侧报“必须关联账号才能使用此自定义应用”。
+
+成功链路的访问日志特征：`POST /oauth/register 201` → `GET /oauth/authorize 302` → `POST /oauth/token 200` → `POST /mcp 200/202`。
