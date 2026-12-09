@@ -11,4 +11,4 @@
 | H5 | 无 OAuth refresh_token 轮换 | 仅 authorization_code | 补 refresh_token grant + 家族重放吊销 |
 | H6 | `stage_change` 无审批人字段 | 单管理员模式 | 多用户时补 actor 记录（audit_logs） |
 | H7 | 无 refresh_token grant | 令牌 1h 过期需重授权 | 补 refresh_token + 家族重放吊销 |
-| H8 | 应用层限速为单实例内存桶 | 多副本时各算各的 | 需要多副本时再引入独立 Redis（勿复用 harbor-redis） |
+| H8 | 应用层限速为单实例内存桶 | 多副本时各算各的 | 需要多副本时再引入独立 Redis（勿复用 harbor-redis） || H9 | 容器内 bwrap 需 privileged 才能工作 | 已接受降级方案（strict=false） | 用宿主机 systemd 的 isolated-runner 承载 bwrap，容器只做网关 |
