@@ -41,6 +41,7 @@ describe.skipIf(!hasBwrap)('bwrap sandbox (Linux only)', () => {
   it('builds argv with --unshare-net and no host root bind', () => {
     const argv = sandboxArgv('/tmp/ws', ['echo', 'hi'], false).argv.join(' ');
     expect(argv).toContain('--unshare-net');
+    expect(argv).toContain('--unshare-user');
     expect(argv).not.toContain('--ro-bind / /');
   });
 });

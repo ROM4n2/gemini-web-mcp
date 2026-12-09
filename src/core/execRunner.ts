@@ -43,7 +43,8 @@ export function sandboxArgv(cwd: string, argv: readonly string[], allowNetwork: 
   const hide: string[] = [];
   for (const dir of ['data', 'root', 'home']) if (existsSync(`/${dir}`) && !cwd.startsWith(`/${dir}/`)) hide.push('--tmpfs', `/${dir}`);
   return {
-    argv: ['bwrap', '--die-with-parent', '--tmpfs', '/', ...ro, '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', ...hide, '--bind', cwd, cwd, '--chdir', cwd, ...(allowNetwork ? [] : ['--unshare-net']), '--', ...argv],
+    // --unshare-user：容器内没有真正的 root，必须自建用户命名空间来映射 uid
+    argv: ['bwrap', '--die-with-parent', '--unshare-user', '--tmpfs', '/', ...ro, '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', ...hide, '--bind', cwd, cwd, '--chdir', cwd, ...(allowNetwork ? [] : ['--unshare-net']), '--', ...argv],
     sandbox: 'bwrap',
   };
 }
