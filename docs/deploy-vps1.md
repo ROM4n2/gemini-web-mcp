@@ -24,6 +24,18 @@
    - 浏览器打开 `https://mcp.<domain>/` 查看 portal
 8. Gemini 网页端：Settings → Connected Apps → 添加自定义 MCP，URL 填 `https://mcp.<domain>/mcp`，完成一次性 OAuth 授权。
 
+## 网关→本机执行器（runner）拓扑（ADR 0004）
+
+网关容器使用 `network_mode: host`，并强制 `HOST=127.0.0.1`：
+
+- 原因：本机 runner 经 `ssh -R 127.0.0.1:9000:127.0.0.1:9000 vps1` 把端口映射到**宿主** loopback。
+  bridge 网络下容器内 `127.0.0.1` 是容器自己，`UPSTREAM_MCP_URL=http://127.0.0.1:9000` 必然连不上（旧 500 的根因）。
+- `HOST=127.0.0.1` 不可删：host 网络下监听 `0.0.0.0` 会让 8787 绕过 nginx 直接暴露公网。
+- 排障：`docker ps` 里看不到端口映射属正常；用 `ss -ltnp | grep 8787` 看进程绑定，`curl -s http://127.0.0.1:8787/healthz` 自检。
+- 上游故障语义：runner 不在 → `502 upstream_unreachable`（detail=ECONNREFUSED）；超时 → `504 upstream_timeout`。
+- 验收：`GWM_BASE_URL=https://mcp.<domain> GWM_ADMIN_PASSWORD=... node scripts/smoke-upstream.mjs`
+  （发现→DCR→授权→token→tools/list→tools/call→refresh 全链路）。
+
 ## 关停与回滚
 
 - 按需停机：`docker compose stop gateway`（edge 不动，无上游即无暴露面）

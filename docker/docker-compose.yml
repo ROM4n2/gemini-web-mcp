@@ -9,14 +9,15 @@ services:
     restart: unless-stopped
     env_file:
       - ../.env
+    # host 网络：上游 runner 经 SSH 反向隧道落在宿主 127.0.0.1:9000，容器内 loopback 必须等于宿主 loopback
+    # 因此必须同时设 HOST=127.0.0.1，否则会监听 0.0.0.0 直接暴露公网（见 ADR 0004）
+    network_mode: host
     environment:
       PORT: '8787'
+      HOST: '127.0.0.1'
       DATA_DIR: /data
       ARTIFACTS_DIR: /data/artifacts
       WORKSPACES_DIR: /workspaces
-    ports:
-      # 仅绑定回环：nginx vhost 反代 127.0.0.1:8787（不对外暴露）
-      - '127.0.0.1:8787:8787'
     volumes:
       - mcp_data:/data
       - mcp_workspaces:/workspaces

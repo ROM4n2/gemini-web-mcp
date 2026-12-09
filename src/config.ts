@@ -6,6 +6,7 @@ export class ConfigError extends Error {
 
 export type Config = {
   readonly port: number;
+  readonly host: string;
   readonly publicDomain: string;
   readonly trustedProxy: boolean;
   readonly logLevel: string;
@@ -19,6 +20,7 @@ export type Config = {
   readonly execSyncBudgetMs: number;
   readonly execMaxDurationSec: number;
   readonly upstreamMcpUrl?: string;
+  readonly upstreamTimeoutMs: number;
   readonly runnerMode: boolean;
 };
 
@@ -56,15 +58,20 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const runnerMode = runnerModeEarly;
   const upstreamRaw = (env.UPSTREAM_MCP_URL ?? '').trim();
   const upstreamMcpUrl = upstreamRaw ? upstreamRaw.replace(/\/$/, '') : undefined;
+  // 转发超时：默认 10 分钟（sync 工具 ≤15s，background 立即返回；publish_changes 的 git push 无上界，故可调）
+  const upstreamTimeoutMs = clamp(toInt(env.UPSTREAM_TIMEOUT_MS, 600_000), 1_000, 3_600_000);
 
   const port = toInt(env.PORT, 8787);
   if (port <= 0 || port > 65535) throw new ConfigError('PORT is out of range');
+  // 默认只绑 loopback：网关改 host 网络后若监听 0.0.0.0 会直接暴露公网
+  const host = (env.HOST ?? '').trim() || '127.0.0.1';
 
   const redirectHosts = splitList(env.OAUTH_ALLOWED_REDIRECT_HOSTS ?? DEFAULT_REDIRECT_HOSTS);
   const allowedOrigins = [...new Set([parsed.origin, ...redirectHosts.map((h) => `https://${h}`), 'http://localhost', 'http://127.0.0.1'])];
 
   return {
     port,
+    host,
     publicDomain,
     trustedProxy: toBool(env.TRUST_PROXY),
     logLevel: env.LOG_LEVEL ?? 'info',
@@ -78,6 +85,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     execSyncBudgetMs: clamp(toInt(env.EXEC_SYNC_BUDGET_MS, 12_000), 500, 15_000),
     execMaxDurationSec: clamp(toInt(env.EXEC_MAX_DURATION_SEC, 300), 5, 3_600),
     runnerMode,
+    upstreamTimeoutMs,
     ...(upstreamMcpUrl ? { upstreamMcpUrl } : {}),
   };
 }
