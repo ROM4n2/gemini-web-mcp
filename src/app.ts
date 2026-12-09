@@ -147,9 +147,16 @@ export function createApp(deps: AppDeps): Hono {
     const grant = String(body.grant_type ?? '');
     try {
       if (grant === 'authorization_code') {
-        const rec = store.consumeCode({ code: String(body.code ?? ''), clientId: String(body.client_id ?? ''), redirectUri: String(body.redirect_uri ?? ''), verifier: String(body.code_verifier ?? ''), resource: String(body.resource ?? resource) });
-        const issued = store.issueToken({ clientId: rec.clientId, scope: rec.scope, resource: rec.resource });
-        return c.json({ access_token: issued.access, refresh_token: issued.refresh, token_type: 'Bearer', expires_in: issued.expiresIn, scope: rec.scope });
+        // 单次落盘：兑换 code 与签发令牌必须在同一事务里，避免“code 已消费、令牌未落盘”
+        const clientId = String(body.client_id ?? '');
+        const issued = store.exchangeCode({
+          code: String(body.code ?? ''),
+          ...(clientId ? { clientId } : {}),
+          redirectUri: String(body.redirect_uri ?? ''),
+          verifier: String(body.code_verifier ?? ''),
+          resource: String(body.resource ?? resource),
+        });
+        return c.json({ access_token: issued.access, refresh_token: issued.refresh, token_type: 'Bearer', expires_in: issued.expiresIn, scope: issued.scope });
       }
       if (grant === 'refresh_token') {
         const rotated = store.consumeRefresh({
