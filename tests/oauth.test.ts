@@ -121,6 +121,19 @@ describe('authorization code + PKCE', () => {
     expect(write.status).toBe(403);
   });
 
+  it('accepts form-urlencoded token requests (RFC 6749 standard clients)', async () => {
+    const cookie = await login();
+    const clientId = await register();
+    const verifier = b64url(randomBytes(48));
+    const code = await authorize(clientId, verifier, 'mcp:read', cookie);
+    const form = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: 'https://gemini.google.com/app', code_verifier: verifier, resource: `${PUBLIC}/mcp` });
+    const res = await app.request('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form.toString() });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.token_type).toBe('Bearer');
+    expect(typeof body.access_token).toBe('string');
+  });
+
   it('rejects a replayed authorization code', async () => {
     const cookie = await login();
     const clientId = await register();
