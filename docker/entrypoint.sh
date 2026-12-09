@@ -2,7 +2,7 @@
 set -eu
 
 # 启动自检：报告沙箱可用性；strict 模式下 bwrap 不可用将直接拒绝启动（fail-closed）
-if command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / --tmpfs /tmp true >/dev/null 2>&1; then
+if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-user --dev-bind / / --tmpfs /tmp true >/dev/null 2>&1; then
   echo '[sandbox] bwrap probe: OK'
   SANDBOX_READY=1
 else
