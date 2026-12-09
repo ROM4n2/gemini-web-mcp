@@ -144,14 +144,25 @@ export function createApp(deps: AppDeps): Hono {
     const blocked = limited(c, L.oauthTokenPerMinute, L.oauthTokenBurst);
     if (blocked) return blocked;
     const body = await safeBody(c);
+    const grant = String(body.grant_type ?? '');
     try {
-      if (body.grant_type !== 'authorization_code') throw new OAuthError('unsupported_grant_type', 'only authorization_code');
-      const rec = store.consumeCode({ code: String(body.code ?? ''), clientId: String(body.client_id ?? ''), redirectUri: String(body.redirect_uri ?? ''), verifier: String(body.code_verifier ?? ''), resource: String(body.resource ?? resource) });
-      const issued = store.issueToken({ clientId: rec.clientId, scope: rec.scope, resource: rec.resource });
-      return c.json({ access_token: issued.access, refresh_token: issued.refresh, token_type: 'Bearer', expires_in: issued.expiresIn, scope: rec.scope });
+      if (grant === 'authorization_code') {
+        const rec = store.consumeCode({ code: String(body.code ?? ''), clientId: String(body.client_id ?? ''), redirectUri: String(body.redirect_uri ?? ''), verifier: String(body.code_verifier ?? ''), resource: String(body.resource ?? resource) });
+        const issued = store.issueToken({ clientId: rec.clientId, scope: rec.scope, resource: rec.resource });
+        return c.json({ access_token: issued.access, refresh_token: issued.refresh, token_type: 'Bearer', expires_in: issued.expiresIn, scope: rec.scope });
+      }
+      if (grant === 'refresh_token') {
+        const rotated = store.consumeRefresh({
+          token: String(body.refresh_token ?? ''),
+          ...(body.client_id ? { clientId: String(body.client_id) } : {}),
+          ...(body.resource ? { resource: String(body.resource) } : {}),
+        });
+        return c.json({ access_token: rotated.access, refresh_token: rotated.refresh, token_type: 'Bearer', expires_in: rotated.expiresIn, scope: rotated.scope });
+      }
+      throw new OAuthError('unsupported_grant_type', `unsupported grant_type: ${grant || '(missing)'}`);
     } catch (err) {
       const e = err as OAuthError;
-      console.warn(`[oauth] token error: ${e.code} (${e.message})`);
+      console.warn(`[oauth] token error: ${e.code} (grant=${grant || 'missing'}: ${e.message})`);
       return c.json({ error: e.code ?? 'invalid_grant', error_description: e.message }, 400);
     }
   });

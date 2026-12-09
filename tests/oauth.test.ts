@@ -2,7 +2,7 @@ import { createHash, randomBytes, scryptSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createContext } from '../src/mcp/tools/context.js';
-import { b64url, verifyPkce } from '../src/auth/oauth.js';
+import { b64url, createOAuthStore, verifyPkce } from '../src/auth/oauth.js';
 
 const PUBLIC = 'https://mcp.example.com';
 const PASSWORD = 'correct horse battery staple';
@@ -159,5 +159,144 @@ describe('admin login formats', () => {
     const scryptApp = makeApp(scryptHash('s3cret-pw'));
     expect((await scryptApp.request('/admin/login', { method: 'POST', body: JSON.stringify({ password: 's3cret-pw' }) })).status).toBe(200);
     expect((await scryptApp.request('/admin/login', { method: 'POST', body: JSON.stringify({ password: 'wrong' }) })).status).toBe(401);
+  });
+});
+
+type TestApp = ReturnType<typeof createApp>;
+
+describe('refresh_token grant (RFC 6749 section 6, RFC 9700 rotation)', () => {
+  const clock = { now: 1_800_000_000_000 };
+  const mk = (): TestApp => {
+    clock.now = 1_800_000_000_000;
+    const store = createOAuthStore(() => clock.now);
+    return createApp({
+      publicDomain: PUBLIC,
+      allowedOrigins: ['https://gemini.google.com'],
+      adminPasswordHash: scryptHash(PASSWORD),
+      signingSecret: 's'.repeat(40),
+      ctx,
+      limits: BIG,
+      store,
+    });
+  };
+
+  const fullFlow = async (target: TestApp, scope = 'mcp:read'): Promise<{ clientId: string; access: string; refresh: string }> => {
+    const reg = await target.request('/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'gemini', redirect_uris: ['https://gemini.google.com/app'] }) });
+    const clientId = ((await reg.json()) as { client_id: string }).client_id;
+    const login = await target.request('/admin/login', { method: 'POST', body: JSON.stringify({ password: PASSWORD }) });
+    const cookie = ((login.headers.get('set-cookie') ?? '').split(';')[0]) ?? '';
+    const verifier = b64url(randomBytes(48));
+    const challenge = b64url(createHash('sha256').update(verifier).digest());
+    const q = new URLSearchParams({ client_id: clientId, redirect_uri: 'https://gemini.google.com/app', response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 's', scope });
+    const auth = await target.request('/oauth/authorize?' + q.toString(), { headers: { cookie }, redirect: 'manual' });
+    const code = new URL(auth.headers.get('location') ?? 'https://x/').searchParams.get('code') ?? '';
+    const form = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: 'https://gemini.google.com/app', code_verifier: verifier, resource: PUBLIC + '/mcp' });
+    const tok = (await (await target.request('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form.toString() })).json()) as { access_token: string; refresh_token: string };
+    return { clientId, access: tok.access_token, refresh: tok.refresh_token };
+  };
+
+  const rotate = async (target: TestApp, refreshToken: string, extra: Record<string, string> = {}) => {
+    const form = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, ...extra });
+    const res = await target.request('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form.toString() });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+
+  const mcpStatus = async (target: TestApp, access: string): Promise<number> => {
+    const res = await target.request('/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + access, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
+    return res.status;
+  };
+
+  it('rotates the refresh token and keeps the new access token usable', async () => {
+    const target = mk();
+    const first = await fullFlow(target);
+    const r = await rotate(target, first.refresh, { client_id: first.clientId });
+    expect(r.status).toBe(200);
+    expect(r.body.token_type).toBe('Bearer');
+    expect(r.body.expires_in).toBe(3600);
+    expect(r.body.access_token).not.toBe(first.access);
+    expect(r.body.refresh_token).not.toBe(first.refresh);
+    expect(r.body.scope).toBe('mcp:read');
+    expect(await mcpStatus(target, String(r.body.access_token))).toBe(200);
+  });
+
+  it('rejects an unknown refresh token', async () => {
+    const target = mk();
+    const r = await rotate(target, 'not-a-real-token');
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('invalid_grant');
+  });
+
+  it('rejects an expired refresh token', async () => {
+    const target = mk();
+    const first = await fullFlow(target);
+    clock.now += 31 * 86_400_000;
+    const r = await rotate(target, first.refresh);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('invalid_grant');
+  });
+
+  it('rejects a refresh token presented for another client', async () => {
+    const target = mk();
+    const first = await fullFlow(target);
+    const r = await rotate(target, first.refresh, { client_id: 'gwm-someone-else' });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('invalid_grant');
+    expect(await mcpStatus(target, first.access)).toBe(200);
+  });
+
+  it('rejects a refresh token scoped to another resource', async () => {
+    const target = mk();
+    const first = await fullFlow(target);
+    const r = await rotate(target, first.refresh, { resource: 'https://evil.example/mcp' });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('invalid_grant');
+  });
+
+  it('revokes the whole family when a rotated refresh token is replayed after the grace window', async () => {
+    const target = mk();
+    const first = await fullFlow(target);
+    const rotated = await rotate(target, first.refresh);
+    expect(rotated.status).toBe(200);
+    clock.now += 31_000;
+    const replay = await rotate(target, first.refresh);
+    expect(replay.status).toBe(400);
+    expect(replay.body.error).toBe('invalid_grant');
+    expect(await mcpStatus(target, String(rotated.body.access_token))).toBe(401);
+  });
+
+  it('tolerates a replay inside the grace window without killing the family', async () => {
+    const target = mk();
+    const first = await fullFlow(target);
+    const rotated = await rotate(target, first.refresh);
+    clock.now += 5_000;
+    const replay = await rotate(target, first.refresh);
+    expect(replay.status).toBe(400);
+    expect(replay.body.error).toBe('invalid_grant');
+    expect(await mcpStatus(target, String(rotated.body.access_token))).toBe(200);
+  });
+
+  it('advertises exactly the grant types it implements', async () => {
+    const target = mk();
+    const meta = (await (await target.request('/.well-known/oauth-authorization-server')).json()) as { grant_types_supported: string[] };
+    expect([...meta.grant_types_supported].sort()).toEqual(['authorization_code', 'refresh_token']);
+    const probe = await rotate(target, 'unknown-token');
+    expect(probe.body.error).not.toBe('unsupported_grant_type');
+  });
+
+  it('rejects an unimplemented grant type explicitly', async () => {
+    const target = mk();
+    const form = new URLSearchParams({ grant_type: 'client_credentials' });
+    const res = await target.request('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form.toString() });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe('unsupported_grant_type');
+  });
+
+  it('revoking the rotated refresh token invalidates the issued access token', async () => {
+    const target = mk();
+    const first = await fullFlow(target);
+    const rotated = await rotate(target, first.refresh);
+    const rev = await target.request('/oauth/revoke', { method: 'POST', body: JSON.stringify({ token: String(rotated.body.refresh_token) }) });
+    expect(rev.status).toBe(200);
+    expect(await mcpStatus(target, String(rotated.body.access_token))).toBe(401);
   });
 });

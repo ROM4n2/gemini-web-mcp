@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export type Client = { readonly clientId: string; readonly name: string; readonly redirectUris: readonly string[]; readonly secretHash?: string };
-export type TokenRecord = { readonly hash: string; readonly clientId: string; readonly scope: string; readonly resource: string; readonly expiresAt: number; readonly family: string; readonly type: 'access' | 'refresh'; readonly graceUntil?: number };
+export type TokenRecord = { readonly hash: string; readonly clientId: string; readonly scope: string; readonly resource: string; readonly expiresAt: number; readonly family: string; readonly type: 'access' | 'refresh'; readonly graceUntil?: number; readonly consumedAt?: number };
 export type AuthCode = { readonly code: string; readonly clientId: string; readonly redirectUri: string; readonly challenge: string; readonly scope: string; readonly resource: string; readonly expiresAt: number };
 
 export class OAuthError extends Error {
@@ -25,10 +25,24 @@ export function verifyPkce(verifier: string, challenge: string): boolean {
 
 export type OAuthStore = ReturnType<typeof createOAuthStore>;
 
+const REFRESH_GRACE_MS = 30_000;
+const REFRESH_TTL_MS = 30 * 86_400_000;
+
 export function createOAuthStore(now: () => number = Date.now) {
   const clients = new Map<string, Client>();
   const codes = new Map<string, AuthCode>();
   const tokens = new Map<string, TokenRecord>();
+  const revokeFamily = (family: string): void => {
+    for (const [hash, rec] of tokens) if (rec.family === family) tokens.delete(hash);
+  };
+  const issuePair = (input: { clientId: string; scope: string; resource: string; family?: string }): { access: string; refresh: string; expiresIn: number } => {
+    const family = input.family ?? b64url(randomBytes(12));
+    const access = b64url(randomBytes(32));
+    const refresh = b64url(randomBytes(32));
+    tokens.set(sha256(access), { hash: sha256(access), clientId: input.clientId, scope: input.scope, resource: input.resource, expiresAt: now() + 3_600_000, family, type: 'access' });
+    tokens.set(sha256(refresh), { hash: sha256(refresh), clientId: input.clientId, scope: input.scope, resource: input.resource, expiresAt: now() + REFRESH_TTL_MS, family, type: 'refresh' });
+    return { access, refresh, expiresIn: 3600 };
+  };
   return {
     clients,
     codes,
@@ -57,15 +71,7 @@ export function createOAuthStore(now: () => number = Date.now) {
       if (!verifyPkce(input.verifier, rec.challenge)) throw new OAuthError('invalid_grant', 'pkce verification failed');
       return rec;
     },
-    issueToken(input: { clientId: string; scope: string; resource: string; family?: string }): { access: string; refresh: string; expiresIn: number } {
-      const family = input.family ?? b64url(randomBytes(12));
-      const access = b64url(randomBytes(32));
-      const refresh = b64url(randomBytes(32));
-      const expiresAt = now() + 3_600_000;
-      tokens.set(sha256(access), { hash: sha256(access), clientId: input.clientId, scope: input.scope, resource: input.resource, expiresAt, family, type: 'access' });
-      tokens.set(sha256(refresh), { hash: sha256(refresh), clientId: input.clientId, scope: input.scope, resource: input.resource, expiresAt: now() + 30 * 86_400_000, family, type: 'refresh' });
-      return { access, refresh, expiresIn: 3600 };
-    },
+    issueToken: issuePair,
     verifyAccess(token: string, resource: string): TokenRecord {
       const rec = tokens.get(sha256(token));
       if (!rec || rec.type !== 'access') throw new OAuthError('invalid_token', 'unknown token');
@@ -78,9 +84,27 @@ export function createOAuthStore(now: () => number = Date.now) {
       if (scope === 'write') return granted.includes('mcp:write');
       return granted.includes('mcp:read') || granted.includes('mcp:write') || granted.includes('mcp:tools');
     },
-    revokeFamily(family: string): void {
-      for (const [hash, rec] of tokens) if (rec.family === family) tokens.delete(hash);
+    /**
+     * RFC 6749 §6 refresh grant; RFC 9700 §2.2.2 requires rotation for public clients (§4.14 mechanics).
+     * A consumed refresh token is kept as a tombstone so replay can be detected; replay inside the
+     * grace window is treated as a client retry (no family revocation), replay after it revokes the family.
+     */
+    consumeRefresh(input: { token: string; clientId?: string; resource?: string }): { access: string; refresh: string; expiresIn: number; scope: string } {
+      const rec = tokens.get(sha256(input.token));
+      if (!rec || rec.type !== 'refresh') throw new OAuthError('invalid_grant', 'unknown refresh token');
+      if (rec.expiresAt < now()) throw new OAuthError('invalid_grant', 'refresh token expired');
+      if (input.clientId && rec.clientId !== input.clientId) throw new OAuthError('invalid_grant', 'client mismatch');
+      if (input.resource && rec.resource !== input.resource) throw new OAuthError('invalid_grant', 'resource mismatch');
+      if (rec.consumedAt !== undefined) {
+        if (now() - rec.consumedAt <= REFRESH_GRACE_MS) throw new OAuthError('invalid_grant', 'refresh token already rotated');
+        revokeFamily(rec.family);
+        throw new OAuthError('invalid_grant', 'refresh token reuse detected');
+      }
+      const rotated = issuePair({ clientId: rec.clientId, scope: rec.scope, resource: rec.resource, family: rec.family });
+      tokens.set(rec.hash, { ...rec, consumedAt: now() });
+      return { access: rotated.access, refresh: rotated.refresh, expiresIn: rotated.expiresIn, scope: rec.scope };
     },
+    revokeFamily,
   };
 }
 
