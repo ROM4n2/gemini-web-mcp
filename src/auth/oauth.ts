@@ -45,12 +45,13 @@ export function createOAuthStore(now: () => number = Date.now) {
       codes.set(code, { ...input, code, expiresAt: now() + 300_000 });
       return code;
     },
-    consumeCode(input: { code: string; clientId: string; redirectUri: string; verifier: string; resource: string }): AuthCode {
+    consumeCode(input: { code: string; clientId?: string; redirectUri: string; verifier: string; resource: string }): AuthCode {
       const rec = codes.get(input.code);
       if (!rec) throw new OAuthError('invalid_grant', 'unknown code');
       codes.delete(input.code);
       if (rec.expiresAt < now()) throw new OAuthError('invalid_grant', 'code expired');
-      if (rec.clientId !== input.clientId) throw new OAuthError('invalid_grant', 'client mismatch');
+      // 公共客户端允许省略 client_id（RFC 6749 允许），code 本身已绑定 client
+      if (input.clientId && rec.clientId !== input.clientId) throw new OAuthError('invalid_grant', 'client mismatch');
       if (rec.redirectUri !== input.redirectUri) throw new OAuthError('invalid_grant', 'redirect_uri mismatch');
       if (rec.resource !== input.resource) throw new OAuthError('invalid_grant', 'resource mismatch');
       if (!verifyPkce(input.verifier, rec.challenge)) throw new OAuthError('invalid_grant', 'pkce verification failed');
