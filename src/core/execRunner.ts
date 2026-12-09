@@ -34,7 +34,7 @@ export function sandboxArgv(cwd: string, argv: readonly string[], allowNetwork: 
   const strict = process.env.SANDBOX_STRICT_ISOLATION === 'true'
     || (process.env.NODE_ENV === 'production' && process.env.SANDBOX_STRICT_ISOLATION !== 'false');
   if (!bwrapAvailable()) {
-    if (strict) throw new Error('sandbox unavailable: bwrap not installed and SANDBOX_STRICT_ISOLATION=true (fail-closed)');
+    if (strict) throw new Error('sandbox unavailable: bwrap missing or unusable and strict isolation is enabled (fail-closed)');
     return { argv: [...argv], sandbox: 'none' };
   }
   const roDirs = ['usr', 'bin', 'sbin', 'lib', 'lib64', 'etc', 'opt'];

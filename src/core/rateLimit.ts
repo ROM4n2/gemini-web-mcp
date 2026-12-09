@@ -1,3 +1,5 @@
+export const MAX_BUCKETS = 10_000;
+
 export type Bucket = { tokens: number; updatedAt: number };
 
 export type LimitDecision = { readonly allowed: boolean; readonly retryAfterSec: number; readonly remaining: number };
@@ -9,9 +11,13 @@ export type LimitDecision = { readonly allowed: boolean; readonly retryAfterSec:
 export class RateLimiter {
   private readonly buckets = new Map<string, Bucket>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(private readonly now: () => number = Date.now) {
+    const timer = setInterval(() => this.sweep(), 60_000);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
 
   take(key: string, perMinute: number, burst = perMinute): LimitDecision {
+    if (this.buckets.size > MAX_BUCKETS) this.enforceCap();
     const capacity = Math.max(1, burst);
     const refillPerMs = perMinute / 60_000;
     const t = this.now();
@@ -26,6 +32,14 @@ export class RateLimiter {
     const tokens = refilled - 1;
     this.buckets.set(key, { tokens, updatedAt: t });
     return { allowed: true, retryAfterSec: 0, remaining: Math.floor(tokens) };
+  }
+
+  /** Hard cap: evict the least-recently-used half so a spoofed-IP flood cannot exhaust memory. */
+  enforceCap(): void {
+    if (this.buckets.size <= MAX_BUCKETS) return;
+    const entries = [...this.buckets.entries()].sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+    const drop = Math.floor(entries.length / 2);
+    for (let i = 0; i < drop; i += 1) this.buckets.delete(entries[i]![0]);
   }
 
   /** Drop idle buckets so the map cannot grow unbounded. */

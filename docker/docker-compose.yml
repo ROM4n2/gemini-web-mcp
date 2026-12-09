@@ -21,6 +21,10 @@ services:
       - mcp_workspaces:/workspaces
     security_opt:
       - no-new-privileges:true
+      # bwrap 需要创建用户命名空间：默认 seccomp 会拦截
+      - seccomp=unconfined
+    cap_add:
+      - SYS_ADMIN
     healthcheck:
       test: ['CMD','node','-e',"fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
