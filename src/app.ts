@@ -86,7 +86,7 @@ export function createApp(deps: AppDeps): Hono {
   app.post('/admin/login', async (c) => {
     const blocked = limited(c, L.adminLoginPerMinute, L.adminLoginBurst);
     if (blocked) return blocked;
-    const body = await safeJson(c);
+    const body = await safeBody(c);
     if (!adminEnabled) return c.json({ error: 'admin disabled' }, 400);
     if (!verifyAdminPassword(String(body.password ?? ''), deps.adminPasswordHash)) {
       return c.json({ error: 'invalid_password' }, 401);
@@ -103,7 +103,7 @@ export function createApp(deps: AppDeps): Hono {
   app.post('/oauth/register', async (c) => {
     const blocked = limited(c, L.oauthRegisterPerMinute, L.oauthRegisterBurst);
     if (blocked) return blocked;
-    const body = await safeJson(c);
+    const body = await safeBody(c);
     const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.map(String) : [];
     // RFC 7591 DCR 属公开端点（PKCE + 管理员授权环节才是真正的门禁）。
     // 但 redirect_uri 必须指向受信客户端域，否则授权页会把 code 送到第三方。
@@ -142,7 +142,7 @@ export function createApp(deps: AppDeps): Hono {
   app.post('/oauth/token', async (c) => {
     const blocked = limited(c, L.oauthTokenPerMinute, L.oauthTokenBurst);
     if (blocked) return blocked;
-    const body = await safeJson(c);
+    const body = await safeBody(c);
     try {
       if (body.grant_type !== 'authorization_code') throw new OAuthError('unsupported_grant_type', 'only authorization_code');
       const rec = store.consumeCode({ code: String(body.code ?? ''), clientId: String(body.client_id ?? ''), redirectUri: String(body.redirect_uri ?? ''), verifier: String(body.code_verifier ?? ''), resource: String(body.resource ?? resource) });
@@ -155,7 +155,7 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.post('/oauth/revoke', async (c) => {
-    const body = await safeJson(c);
+    const body = await safeBody(c);
     const hash = createHash('sha256').update(String(body.token ?? '')).digest('hex');
     const rec = store.tokens.get(hash);
     if (rec) store.revokeFamily(rec.family);
@@ -180,7 +180,7 @@ export function createApp(deps: AppDeps): Hono {
       c.header('WWW-Authenticate', 'Bearer error="invalid_token"');
       return c.json({ error: 'invalid_token' }, 401);
     }
-    const body = await safeJson(c);
+    const body = await safeBody(c);
     const denial = authorizeCall(body, record, store);
     if (denial) return c.json({ error: denial.error }, denial.status);
     const server = createMcpServer(deps.ctx);
@@ -253,6 +253,17 @@ function loginPage(q: Record<string, string | undefined>): string {
   return `<!doctype html><meta charset=utf-8><title>gemini-web-mcp admin</title><body style="font-family:system-ui;max-width:28rem;margin:4rem auto"><h3>Admin login</h3><form method=post action="/admin/login?next=${encodeURIComponent(next)}" onsubmit="event.preventDefault();fetch(this.action,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:this.p.value})}).then(r=>r.ok?location.reload():alert('wrong password'))"><input name=p type=password placeholder=password autofocus style="padding:.5rem;width:100%"><button style="margin-top:.5rem;padding:.5rem 1rem">Sign in</button></form></body>`;
 }
 
-async function safeJson(c: Context): Promise<Record<string, unknown>> {
+/**
+ * OAuth 2.0 (RFC 6749 §4.1.3) 规定 token 端点使用 application/x-www-form-urlencoded；
+ * 浏览器表单也是 form 编码。JSON 仅为兼容自研客户端，两种都要支持。
+ */
+async function safeBody(c: Context): Promise<Record<string, unknown>> {
+  const ct = c.req.header('content-type') ?? '';
+  if (ct.includes('application/x-www-form-urlencoded')) {
+    try {
+      const form = await c.req.parseBody();
+      return Object.fromEntries(Object.entries(form).map(([k, v]) => [k, typeof v === 'string' ? v : '']));
+    } catch { return {}; }
+  }
   try { return (await c.req.json()) as Record<string, unknown>; } catch { return {}; }
 }
