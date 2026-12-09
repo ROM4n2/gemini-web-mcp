@@ -13,7 +13,7 @@ const scryptHash = (password: string): string => {
 };
 const adminHash = scryptHash(PASSWORD);
 const ctx = createContext({ env: {}, workspacesRoot: '/tmp/ws' });
-const app = createApp({ publicDomain: PUBLIC, allowedOrigins: ['https://gemini.google.com'], adminPasswordHash: adminHash, signingSecret: 's'.repeat(40), ctx });
+const app = createApp({ publicDomain: PUBLIC, allowedOrigins: ['https://gemini.google.com'], adminPasswordHash: adminHash, signingSecret: 's'.repeat(40), ctx, limits: { adminLoginPerMinute: 1000, adminLoginBurst: 1000, oauthRegisterPerMinute: 1000, oauthRegisterBurst: 1000, oauthTokenPerMinute: 1000, oauthTokenBurst: 1000, mcpPerMinute: 1000, mcpBurst: 1000 } });
 
 const json = async (path: string, init?: RequestInit) => {
   const res = await app.request(path, init);

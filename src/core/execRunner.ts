@@ -31,16 +31,19 @@ export function bwrapAvailable(): boolean {
 
 /** Single source of truth for bwrap argv (read-only host, writable workspace, /data hidden, net off). */
 export function sandboxArgv(cwd: string, argv: readonly string[], allowNetwork: boolean): { argv: string[]; sandbox: 'bwrap' | 'none' } {
-  const strict = process.env.SANDBOX_STRICT_ISOLATION === 'true';
+  const strict = process.env.SANDBOX_STRICT_ISOLATION === 'true'
+    || (process.env.NODE_ENV === 'production' && process.env.SANDBOX_STRICT_ISOLATION !== 'false');
   if (!bwrapAvailable()) {
     if (strict) throw new Error('sandbox unavailable: bwrap not installed and SANDBOX_STRICT_ISOLATION=true (fail-closed)');
     return { argv: [...argv], sandbox: 'none' };
   }
-  const extra: string[] = [];
-  if (existsSync('/data')) extra.push('--tmpfs', '/data');
-  if (existsSync('/root')) extra.push('--tmpfs', '/root');
+  const roDirs = ['usr', 'bin', 'sbin', 'lib', 'lib64', 'etc', 'opt'];
+  const ro: string[] = [];
+  for (const dir of roDirs) if (existsSync(`/${dir}`)) ro.push('--ro-bind', `/${dir}`, `/${dir}`);
+  const hide: string[] = [];
+  for (const dir of ['data', 'root', 'home']) if (existsSync(`/${dir}`) && !cwd.startsWith(`/${dir}/`)) hide.push('--tmpfs', `/${dir}`);
   return {
-    argv: ['bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', ...extra, '--bind', cwd, cwd, '--chdir', cwd, ...(allowNetwork ? [] : ['--unshare-net']), '--', ...argv],
+    argv: ['bwrap', '--die-with-parent', '--tmpfs', '/', ...ro, '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', ...hide, '--bind', cwd, cwd, '--chdir', cwd, ...(allowNetwork ? [] : ['--unshare-net']), '--', ...argv],
     sandbox: 'bwrap',
   };
 }

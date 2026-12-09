@@ -15,13 +15,14 @@
 2. 网关自检：`docker compose -f docker/docker-compose.yml ps` 与容器内 `/healthz`。
 3. 边缘 SNI 映射（`/srv/harbor/deploy/nginx/stream.conf.template`）新增：
    `mcp.<domain>   127.0.0.1:8447;`（放在 `default` 之前）
-4. 新 vhost `listen 127.0.0.1:8447 ssl proxy_protocol` → 反代 `http://127.0.0.1:8787`，沿用 `/opt/harbor/certs` 通配符证书，`client_max_body_size 2m`，关闭 `proxy_buffering`（SSE 场景）。
-5. DNS：`mcp.<domain>` A → `104.233.151.146`（可用现有 acme.sh 阿里云 DNS API）。
-6. 验证：
+4. 新 vhost：直接用 `docs/deploy/nginx-mcp.conf` + `docs/deploy/nginx-mcp-proxy-headers.conf`（已含 `limit_req` 限速与 XFF 覆盖），反代 `http://127.0.0.1:8787`。
+5. fail2ban：把 `docs/deploy/fail2ban-mcp.conf` 放进 `/srv/harbor/deploy/fail2ban/jail.d/`，日志路径指向 mcp vhost 的 error.log。
+6. DNS：`mcp.<domain>` A → `104.233.151.146`（可用现有 acme.sh 阿里云 DNS API）。
+7. 验证：
    - `curl -fsS https://mcp.<domain>/healthz`
    - `curl -fsS https://mcp.<domain>/.well-known/oauth-protected-resource`
    - 浏览器打开 `https://mcp.<domain>/` 查看 portal
-7. Gemini 网页端：Settings → Connected Apps → 添加自定义 MCP，URL 填 `https://mcp.<domain>/mcp`，完成一次性 OAuth 授权。
+8. Gemini 网页端：Settings → Connected Apps → 添加自定义 MCP，URL 填 `https://mcp.<domain>/mcp`，完成一次性 OAuth 授权。
 
 ## 关停与回滚
 
