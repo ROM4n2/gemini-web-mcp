@@ -16,6 +16,7 @@ export type AppDeps = {
   readonly signingSecret: string;
   readonly adminEnabled?: boolean;
   readonly trustProxy?: boolean;
+  readonly allowedRedirectHosts?: readonly string[];
   readonly limiter?: RateLimiter;
   readonly limits?: Partial<LimitConfig>;
   readonly ctx: ToolContext;
@@ -32,6 +33,7 @@ export function createApp(deps: AppDeps): Hono {
   const cookieValue = (): string => createHmac('sha256', deps.signingSecret).update('admin').digest('hex');
   const limiter = deps.limiter ?? new RateLimiter();
   const L = { ...LIMITS, ...(deps.limits ?? {}) };
+  const redirectHosts = deps.allowedRedirectHosts ?? ['gemini.google.com', 'aistudio.google.com', 'accounts.google.com', 'localhost', '127.0.0.1'];
   const clientKey = (c: Context): string => {
     if (deps.trustProxy) {
       const xff = c.req.header('x-forwarded-for');
@@ -76,9 +78,14 @@ export function createApp(deps: AppDeps): Hono {
   app.post('/oauth/register', async (c) => {
     const blocked = limited(c, L.oauthRegisterPerMinute, L.oauthRegisterBurst);
     if (blocked) return blocked;
-    if (!isAdmin(c)) return c.json({ error: 'admin_login_required' }, 401);
     const body = await safeJson(c);
     const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.map(String) : [];
+    // RFC 7591 DCR 属公开端点（PKCE + 管理员授权环节才是真正的门禁）。
+    // 但 redirect_uri 必须指向受信客户端域，否则授权页会把 code 送到第三方。
+    const rejected = uris.filter((u) => !isAllowedRedirect(u, redirectHosts));
+    if (rejected.length > 0) {
+      return c.json({ error: 'invalid_redirect_uri', detail: `not allowed: ${rejected.join(', ')}` }, 400);
+    }
     try {
       const client = store.registerClient({ name: String(body.client_name ?? 'client'), redirectUris: uris });
       return c.json({ client_id: client.clientId, client_name: client.name, redirect_uris: client.redirectUris }, 201);
@@ -156,6 +163,16 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   return app;
+}
+
+export function isAllowedRedirect(uri: string, hosts: readonly string[]): boolean {
+  let u: URL;
+  try { u = new URL(uri); } catch { return false; }
+  if (u.hash) return false;
+  const host = u.hostname.toLowerCase();
+  const schemeOk = u.protocol === 'https:' || ((host === 'localhost' || host === '127.0.0.1') && u.protocol === 'http:');
+  if (!schemeOk) return false;
+  return hosts.map((h) => h.toLowerCase()).includes(host);
 }
 
 function isAllowedOrigin(origin: string, allowed: readonly string[]): boolean {
