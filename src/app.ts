@@ -48,7 +48,7 @@ export function createApp(deps: AppDeps): Hono {
   };
   const limiter = deps.limiter ?? new RateLimiter();
   const L = { ...LIMITS, ...(deps.limits ?? {}) };
-  const redirectHosts = deps.allowedRedirectHosts ?? ['google.com', 'googleapis.com', 'localhost', '127.0.0.1'];
+  const redirectHosts = deps.allowedRedirectHosts ?? ['google.com', 'googleapis.com', 'googleusercontent.com', 'localhost', '127.0.0.1'];
   const clientKey = (c: Context): string => {
     if (deps.trustProxy) {
       const xff = c.req.header('x-forwarded-for');
