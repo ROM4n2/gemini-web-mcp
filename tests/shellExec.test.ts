@@ -16,6 +16,12 @@ beforeAll(() => {
 afterAll(() => { try { rmSync(root, { recursive: true, force: true }); } catch { /* windows lock */ } });
 
 describe('shell_exec', () => {
+  it('rejects a model-supplied allow_network argument (network stays off)', async () => {
+    const res = await callTool('shell_exec', { mode: 'sync', workspace: 'demo', args: ['echo', 'x'], allow_network: true }, ctx as never);
+    expect(res.isError).toBe(true);
+    expect(res.content[0]!.text).toContain('invalid arguments');
+  });
+
   it('runs a cheap command synchronously', async () => {
     const res = await callTool('shell_exec', { mode: 'sync', workspace: 'demo', args: [process.execPath, '-e', 'process.stdout.write("hi")'] }, ctx);
     expect(res.isError).toBeFalsy();

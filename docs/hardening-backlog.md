@@ -4,9 +4,10 @@
 
 | # | 项 | 现状 | 建议 |
 |---|---|---|---|
-| H1 | bwrap `--ro-bind / /` 宿主全盘只读可见 | 只堵写与网络 | 收窄为 `/usr,/bin,/lib*,/etc,/opt` + 工作区 bind |
-| H2 | `SANDBOX_STRICT_ISOLATION` 默认 false | 无 bwrap 时 fail-open | 生产 `.env` 显式置 `true`，部署冒烟验证 bwrap 分支 |
+| H1 | ~~bwrap 全盘只读~~ | **已修**：`tmpfs /` + 仅 ro-bind `/usr /bin /sbin /lib* /etc /opt`，`/data /root /home` 用 tmpfs 遮蔽 | — |
+| H2 | ~~strict 默认 false~~ | **已修**：`NODE_ENV=production` 下默认 strict，除非显式 `false` | — |
 | H3 | diff 密钥扫描仅在 `publish_changes` 传 `workspace` 时执行 | 可选路径 | 让 `github_pr` 强制要求 workspace，或由服务端按 repo 反查 |
 | H4 | background artifact 日志未 scrub（仅返回值 scrub） | wrapper 直写 fd | wrapper 内套 `SecretScrubber` 或落盘后异步重写 |
 | H5 | 无 OAuth refresh_token 轮换 | 仅 authorization_code | 补 refresh_token grant + 家族重放吊销 |
-| H6 | `stage_change` 无审批人字段 | 单管理员模式 | 多用户时补 actor 记录（audit_logs） |
+| H6 | `stage_change` 无审批人字段 | 单管理员模式 | 多用户时补 actor 记录（audit_logs） || H7 | 无 refresh_token grant | 令牌 1h 过期需重授权 | 补 refresh_token + 家族重放吊销 |
+| H8 | 应用层限速为单实例内存桶 | 多副本时各算各的 | 需要多副本时再引入独立 Redis（勿复用 harbor-redis） |

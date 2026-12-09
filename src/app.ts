@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { createHmac, createHash, scryptSync, timingSafeEqual as tsEqual } from 'node:crypto';
+import { createHash, createHmac, scryptSync, timingSafeEqual as tsEqual } from 'node:crypto';
+import { LIMITS, RateLimiter, type LimitConfig } from './core/rateLimit.js';
 import { createMcpServer, createTransport, SERVER_NAME, SERVER_VERSION } from './mcp/server.js';
 import { TOOLS } from './mcp/tools/index.js';
 import type { ToolContext } from './mcp/tools/context.js';
@@ -14,6 +15,9 @@ export type AppDeps = {
   readonly adminPasswordHash: string;
   readonly signingSecret: string;
   readonly adminEnabled?: boolean;
+  readonly trustProxy?: boolean;
+  readonly limiter?: RateLimiter;
+  readonly limits?: Partial<LimitConfig>;
   readonly ctx: ToolContext;
   readonly store?: ReturnType<typeof createOAuthStore>;
 };
@@ -26,6 +30,22 @@ export function createApp(deps: AppDeps): Hono {
   const resource = `${deps.publicDomain}/mcp`;
   const adminEnabled = deps.adminEnabled ?? deps.adminPasswordHash.length > 0;
   const cookieValue = (): string => createHmac('sha256', deps.signingSecret).update('admin').digest('hex');
+  const limiter = deps.limiter ?? new RateLimiter();
+  const L = { ...LIMITS, ...(deps.limits ?? {}) };
+  const clientKey = (c: Context): string => {
+    if (deps.trustProxy) {
+      const xff = c.req.header('x-forwarded-for');
+      const first = xff?.split(',')[0]?.trim();
+      if (first) return first;
+    }
+    return 'direct';
+  };
+  const limited = (c: Context, perMinute: number, burst: number): Response | undefined => {
+    const decision = limiter.take(`${c.req.path}:${clientKey(c)}`, perMinute, burst);
+    if (decision.allowed) return undefined;
+    c.header('Retry-After', String(decision.retryAfterSec));
+    return c.json({ error: 'rate_limited', retry_after: decision.retryAfterSec }, 429);
+  };
   const isAdmin = (c: Context): boolean => {
     if (!adminEnabled) return true;
     const raw = c.req.header('cookie') ?? '';
@@ -42,6 +62,8 @@ export function createApp(deps: AppDeps): Hono {
   app.get('/.well-known/oauth-authorization-server', (c) => c.json(authorizationServerMetadata(deps.publicDomain)));
 
   app.post('/admin/login', async (c) => {
+    const blocked = limited(c, L.adminLoginPerMinute, L.adminLoginBurst);
+    if (blocked) return blocked;
     const body = await safeJson(c);
     if (!adminEnabled) return c.json({ error: 'admin disabled' }, 400);
     if (!verifyAdminPassword(String(body.password ?? ''), deps.adminPasswordHash)) {
@@ -52,6 +74,8 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.post('/oauth/register', async (c) => {
+    const blocked = limited(c, L.oauthRegisterPerMinute, L.oauthRegisterBurst);
+    if (blocked) return blocked;
     if (!isAdmin(c)) return c.json({ error: 'admin_login_required' }, 401);
     const body = await safeJson(c);
     const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.map(String) : [];
@@ -82,6 +106,8 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.post('/oauth/token', async (c) => {
+    const blocked = limited(c, L.oauthTokenPerMinute, L.oauthTokenBurst);
+    if (blocked) return blocked;
     const body = await safeJson(c);
     try {
       if (body.grant_type !== 'authorization_code') throw new OAuthError('unsupported_grant_type', 'only authorization_code');
@@ -103,6 +129,8 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.post('/mcp', async (c) => {
+    const blocked = limited(c, L.mcpPerMinute, L.mcpBurst);
+    if (blocked) return blocked;
     const origin = c.req.header('origin');
     if (origin && !isAllowedOrigin(origin, deps.allowedOrigins)) return c.json({ error: 'origin_not_allowed' }, 403);
     const auth = c.req.header('authorization') ?? '';

@@ -11,9 +11,9 @@ import { runCommand, sandboxArgv, CREATE_NO_WINDOW } from '../../core/execRunner
 import { openJobStore, type JobStore } from '../../core/jobs.js';
 
 const input = z.discriminatedUnion('mode', [
-  z.object({ mode: z.literal('sync'), workspace: z.string(), args: z.array(z.string()).min(1), cwd: z.string().optional(), wait_ms: z.number().int().min(500).max(15_000).optional(), allow_network: z.boolean().optional() }),
-  z.object({ mode: z.literal('background'), workspace: z.string(), args: z.array(z.string()).min(1), objective: z.string().min(3) }),
-  z.object({ mode: z.literal('status'), job_id: z.string() }),
+  z.object({ mode: z.literal('sync'), workspace: z.string(), args: z.array(z.string()).min(1), cwd: z.string().optional(), wait_ms: z.number().int().min(500).max(15_000).optional() }).strict(),
+  z.object({ mode: z.literal('background'), workspace: z.string(), args: z.array(z.string()).min(1), objective: z.string().min(3) }).strict(),
+  z.object({ mode: z.literal('status'), job_id: z.string() }).strict(),
 ]);
 
 let store: JobStore | undefined;
@@ -87,7 +87,7 @@ export const shellExecTool: ToolDefinition = {
       return textTool(`started ${id} (background)${note}: ${args.objective}`);
     }
     // sync: one direct child process, no console window, no wrapper script
-    const result = await runCommand({ cwd, command: args.args, timeoutMs: args.wait_ms ?? 12_000, allowNetwork: args.allow_network === true }, ctx.env);
+    const result = await runCommand({ cwd, command: args.args, timeoutMs: args.wait_ms ?? 12_000, allowNetwork: false }, ctx.env);
     const output = ctx.scrub(`${result.stdout}${result.stderr}`);
     const note = result.sandbox === 'none' ? ' [sandbox: none — bwrap unavailable; env scrubbed only]' : '';
     const tail = `${result.truncated ? ' [output truncated]' : ''}`;

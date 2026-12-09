@@ -8,7 +8,7 @@ const PASSWORD = 'live-check-password';
 const salt = randomBytes(16);
 const adminHash = 'scrypt:' + salt.toString('hex') + ':' + scryptSync(PASSWORD, salt, 32).toString('hex');
 const ctx = createContext({ env: {}, workspacesRoot: '/tmp/ws' });
-const app = createApp({ publicDomain: PUBLIC, allowedOrigins: ['https://gemini.google.com'], adminPasswordHash: adminHash, signingSecret: 's'.repeat(40), ctx });
+const app = createApp({ publicDomain: PUBLIC, allowedOrigins: ['https://gemini.google.com'], adminPasswordHash: adminHash, signingSecret: 's'.repeat(40), ctx, limits: { adminLoginPerMinute: 1000, adminLoginBurst: 1000, oauthRegisterPerMinute: 1000, oauthRegisterBurst: 1000, oauthTokenPerMinute: 1000, oauthTokenBurst: 1000, mcpPerMinute: 1000, mcpBurst: 1000 } });
 
 describe('live adversarial checks', () => {
   it('denies a read token on a write tool end-to-end', async () => {
