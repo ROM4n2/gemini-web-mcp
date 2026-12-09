@@ -3,8 +3,7 @@
 # 构建完成后在同一层删除源代码与 devDependencies —— 避免任何用户（含 gateway）读到源码或构建链。
 FROM node:22-bookworm-slim
 
-ENV NODE_ENV=production \
-    NPM_CONFIG_UPDATE_NOTIFIER=false \
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
     HUSKY=0
 
 WORKDIR /app
@@ -15,7 +14,7 @@ COPY src ./src
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates ripgrep bubblewrap build-essential python3 \
  && npm ci --no-audit --no-fund \
- && npx tsc -p tsconfig.build.json \
+ && node node_modules/typescript/bin/tsc -p tsconfig.build.json \
  && npm prune --omit=dev --no-audit --no-fund \
  && rm -rf src tsconfig.json /root/.npm /var/lib/apt/lists/* \
  && npm cache clean --force
@@ -28,6 +27,8 @@ RUN useradd -u 1001 -m gateway \
  && chmod -R go-w /app/dist /app/node_modules
 
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+# 运行期才切到 production（构建期必须保留 devDeps）
+ENV NODE_ENV=production
 
 USER gateway
 EXPOSE 8787
