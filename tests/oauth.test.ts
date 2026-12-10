@@ -85,6 +85,46 @@ it('logging out clears the cookie', async () => {
   expect(res.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
 });
 
+it('recovers when Gemini presents a stale DCR client_id after redeploy', async () => {
+  const cookie = await login();
+  const verifier = b64url(randomBytes(48));
+  const challenge = b64url(createHash('sha256').update(verifier).digest());
+  const redirect = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-abc';
+  const q = new URLSearchParams({
+    response_type: 'code',
+    client_id: 'gwm-stale-from-previous-deployment',
+    redirect_uri: redirect,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state: 's',
+    scope: 'mcp:read',
+  });
+  const res = await app.request('/oauth/authorize?' + q.toString(), { headers: { cookie }, redirect: 'manual' });
+  expect(res.status).toBe(302);
+  const code = new URL(res.headers.get('location') ?? 'https://x/').searchParams.get('code') ?? '';
+  expect(code.length).toBeGreaterThan(10);
+  const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier, resource: PUBLIC + '/mcp' });
+  const tok = await app.request('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form.toString() });
+  expect(tok.status).toBe(200);
+});
+
+it('still rejects an unknown client_id with a disallowed redirect host', async () => {
+  const cookie = await login();
+  const verifier = b64url(randomBytes(48));
+  const challenge = b64url(createHash('sha256').update(verifier).digest());
+  const q = new URLSearchParams({
+    response_type: 'code',
+    client_id: 'gwm-unknown',
+    redirect_uri: 'https://evil.example/callback',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    scope: 'mcp:read',
+  });
+  const res = await app.request('/oauth/authorize?' + q.toString(), { headers: { cookie }, redirect: 'manual' });
+  expect(res.status).toBe(400);
+  expect(((await res.json()) as { error: string }).error).toBe('invalid_client');
+});
+
 it('still requires admin login at the authorize step', async () => {
   expect((await json('/oauth/authorize?client_id=x', {})).status).toBe(401);
 });

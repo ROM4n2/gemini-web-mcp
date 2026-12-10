@@ -129,9 +129,16 @@ export function createApp(deps: AppDeps): Hono {
     if (!isAdmin(c)) {
       return c.html(loginPage(q), 401);
     }
-    const client = store.clients.get(String(q.client_id ?? ''));
-    if (!client) return c.json({ error: 'invalid_client' }, 400);
+    let client = store.clients.get(String(q.client_id ?? ''));
     const redirectUri = String(q.redirect_uri ?? '');
+    if (!client) {
+      // Gemini 会长期缓存 DCR 拿到的 client_id；重建容器/换库后该 id 不再存在（旧版本令牌只存内存）。
+      // 这里按“公开 DCR 的同一准入规则”即时补登记：仅当 redirect_uri 属于受信 Google 回调域。
+      // 真正的门禁仍是下面的管理员 cookie + PKCE S256，安全性不变。
+      if (!isAllowedRedirect(redirectUri, redirectHosts)) return c.json({ error: 'invalid_client' }, 400);
+      client = store.registerClient({ name: 'gemini-recovered', redirectUris: [redirectUri] });
+      console.warn('[oauth] auto-registered unknown client_id from ' + new URL(redirectUri).hostname + ' (stale DCR cache)');
+    }
     if (!client.redirectUris.includes(redirectUri)) return c.json({ error: 'invalid_request', detail: 'redirect_uri not registered' }, 400);
     if (q.code_challenge_method !== 'S256' || !q.code_challenge) return c.json({ error: 'invalid_request', detail: 'S256 required' }, 400);
     const scope = String(q.scope ?? 'mcp:read');
