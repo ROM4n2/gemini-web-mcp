@@ -45,12 +45,33 @@ else
   echo 'INFO ufw inactive — check host firewall manually'
 fi
 
-printf '== recent oauth errors (last 200 access lines) ==\n'
+printf '== recent oauth errors (window) ==\n'
 LOG=/srv/gemini-web-mcp/logs/mcp-access.log
 if [ -f "$LOG" ]; then
-  # 协议版本无关（经 nginx 时 Gemini 多用 HTTP/2）：统计 token 端点的 4xx
-  BAD=$(tail -200 "$LOG" | grep -cE 'POST /oauth/token [^"]*" 4[0-9][0-9] ' || true)
-  [ "${BAD:-0}" -eq 0 ] && ok 'no token 4xx in last 200 requests' || bad 'token 4xx' "$BAD in last 200 lines"
+  # 只统计“最近窗口”的 token 4xx（历史噪音会永久污染计数），协议版本无关（Gemini 走 h2）。
+  SINCE=${GWM_VERIFY_SINCE:-$(date -u -d '-30 min' '+%d/%b/%Y:%H:%M:%S' 2>/dev/null || echo '')}
+  TMPLOG=$(mktemp)
+  tail -5000 "$LOG" > "$TMPLOG"
+  BAD=$(SINCE="$SINCE" python3 - "$TMPLOG" <<'PY' 2>/dev/null || echo 0
+import os, re, sys
+since = os.environ.get('SINCE', '')
+pat = re.compile(r'\[(\d{2}/\w{3}/\d{4}:\d{2}:\d{2}:\d{2})[^\]]*\] "POST /oauth/token [^"]*" 4\d\d ')
+count = 0
+for line in open(sys.argv[1], errors='replace'):
+    m = pat.search(line)
+    if m and (not since or m.group(1) >= since):
+        count += 1
+print(count)
+PY
+)
+  rm -f "$TMPLOG"
+  # 迁移期噪声：旧部署签发的 refresh 在新库里必然 unknown refresh token（客户端需重新授权一次），
+  # 因此 4xx 只作 INFO；真正的回归信号是 unsupported_grant_type（旧 bug 复活）。
+  echo "INFO token 4xx since ${SINCE:-beginning}: ${BAD:-0}（迁移期重新授权属预期）"
+  UNS=$(docker logs --since 30m gemini-web-mcp-gateway 2>&1 | grep -c 'unsupported_grant_type' || true)
+  [ "${UNS:-0}" -eq 0 ] && ok 'no unsupported_grant_type in gateway log (last 30m)' || bad 'unsupported_grant_type' "$UNS occurrences (refresh grant regression)"
+  REFRESHED=$(docker logs --since 30m gemini-web-mcp-gateway 2>&1 | grep -c 'token error' || true)
+  echo "INFO token errors in gateway log (last 30m): ${REFRESHED:-0}"
 else
   bad 'access log' "$LOG missing"
 fi
