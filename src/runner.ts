@@ -20,6 +20,36 @@ export type RunnerOptions = {
   readonly port: number;
   readonly secret?: string;
   readonly audit?: AuditLog;
+  /** SSE keep-alive 间隔；测试可注入更短的值。 */
+  readonly sseKeepAliveMs?: number;
+};
+
+/**
+ * MCP Streamable HTTP 客户端在 initialize 之后会用 GET /mcp 打开服务端事件通道。
+ * 本执行器从不主动推送消息，因此提供一条只发 keep-alive 注释的合规 SSE 流（200 + text/event-stream）。
+ * 不这样做客户端会收到 405 并可能判定关联失败。
+ */
+const openEventStream = (keepAliveMs: number, signal: AbortSignal): ReadableStream<Uint8Array> => {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      let closed = false;
+      const stop = (): void => {
+        if (closed) return;
+        closed = true;
+        clearInterval(timer);
+        try { controller.close(); } catch { /* already closed by client */ }
+      };
+      const push = (chunk: string): void => {
+        if (closed) return;
+        try { controller.enqueue(encoder.encode(chunk)); } catch { stop(); }
+      };
+      const timer = setInterval(() => push(': keep-alive ' + Date.now().toString() + '\n\n'), keepAliveMs);
+      push(': connected\n\n');
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+    },
+  });
 };
 
 const secretMatches = (provided: string, expected: string): boolean => {
@@ -42,7 +72,10 @@ export function createRunnerApp(opts: RunnerOptions): Hono {
   });
 
   app.get('/healthz', (c) => c.json({ status: 'ok', role: 'runner', root: opts.workspacesRoot, auth: Boolean(opts.secret) }));
-  app.get('/mcp', () => new Response('', { status: 405 }));
+  app.get('/mcp', (c) => new Response(openEventStream(opts.sseKeepAliveMs ?? 15_000, c.req.raw.signal), {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' },
+  }));
 
   app.post('/mcp', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -68,6 +101,9 @@ export function createRunnerApp(opts: RunnerOptions): Hono {
     }
     return response;
   });
+
+  // GET/POST 之外的 /mcp 方法：405 + Allow（HTTP 语义要求 405 标明允许的方法）。
+  app.all('/mcp', (c) => c.json({ error: 'method_not_allowed' }, 405, { Allow: 'GET, POST' }));
 
   return app;
 }

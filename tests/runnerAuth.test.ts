@@ -32,11 +32,37 @@ const makeApp = (overrides: { secret?: string; auditFile?: string; brokenAudit?:
 
 const rpc = (method: string, params?: unknown) => JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) });
 
+const readFirstChunk = async (body: ReadableStream<Uint8Array>): Promise<string> => {
+  const reader = body.getReader();
+  const { value } = await reader.read();
+  await reader.cancel();
+  return new TextDecoder().decode(value);
+};
+
 describe('runner shared-secret gate', () => {
   it('exposes healthz without the secret but says auth is on', async () => {
     const res = await makeApp().request('/healthz');
     expect(res.status).toBe(200);
     expect(((await res.json()) as { auth: boolean }).auth).toBe(true);
+  });
+
+  it('serves GET /mcp as an SSE stream so clients can open their event channel', async () => {
+    const app = makeApp();
+    const res = await app.request('/mcp', { headers: { [SECRET_HEADER]: SECRET, accept: 'text/event-stream' } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type') ?? '').toContain('text/event-stream');
+    expect(await readFirstChunk(res.body as ReadableStream<Uint8Array>)).toContain(': connected');
+  });
+
+  it('rejects GET /mcp without the shared secret', async () => {
+    const res = await makeApp().request('/mcp', { headers: { accept: 'text/event-stream' } });
+    expect(res.status).toBe(401);
+  });
+
+  it('answers unsupported methods with 405 and an Allow header', async () => {
+    const res = await makeApp().request('/mcp', { method: 'PUT', headers: { [SECRET_HEADER]: SECRET } });
+    expect(res.status).toBe(405);
+    expect(res.headers.get('allow')).toBe('GET, POST');
   });
 
   it('rejects MCP calls without the secret or with a wrong one', async () => {
