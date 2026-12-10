@@ -24,6 +24,63 @@
    - 浏览器打开 `https://mcp.<domain>/` 查看 portal
 8. Gemini 网页端：Settings → Connected Apps → 添加自定义 MCP，URL 填 `https://mcp.<domain>/mcp`，完成一次性 OAuth 授权。
 
+## 网关→本机执行器（runner）拓扑（ADR 0004）
+
+链路：`gateway 容器(172.30.0.x) → 172.30.0.1:9000 [socat] → 127.0.0.1:9000 [SSH 反向隧道] → 本机 runner`
+
+- 为什么不能直接用 `UPSTREAM_MCP_URL=http://127.0.0.1:9000`：bridge 网络下容器内 `127.0.0.1` 是容器自己（旧 500 根因）。
+- 为什么不改 host 网络：宿主 loopback 还有 harbor 管理面（8081/8444/8445/8446）、docker-proxy（8090/18080）、
+  sing-box（8443）；模型驱动的工具进程一旦被注入就能横向探测这些“只信 localhost”的服务（ADR 0004 已否决）。
+- 安装中继（幂等，VPS 已装 socat；**必须在 compose up 之后执行**，因为要解析专用网桥接口名）：
+
+  ```bash
+  scp scripts/install-socat-relay.sh vps1:/tmp/ && ssh vps1 'bash /tmp/install-socat-relay.sh'
+  # 自定义：GWM_RELAY_LISTEN_IP / GWM_RELAY_LISTEN_PORT / GWM_RELAY_UPSTREAM / GWM_RELAY_NETWORK
+  ```
+
+- 宿主机防火墙是 `ufw default deny incoming`，只放行 80/443/32276。容器访问宿主 IP 默认被拒（**含网关自己**），
+  所以脚本会加一条**仅按接口**的窄规则：`ufw allow in on br-<runner_net前12位> to any port 9000 proto tcp`。
+  其它网桥（harbor 172.18、cokernel 172.19）上的容器仍无法访问该端口——这正是我们与 host 网络方案的核心差别。
+
+- compose 不变式：`runner_net` 专用网络（`172.30.0.0/24`）、`HOST=0.0.0.0`（容器内）、
+  `ports: 127.0.0.1:8787:8787`、**禁止** `network_mode: host`（`tests/compose.test.ts` 会拦）。
+- M5 启用上游时：`.env` 设 `UPSTREAM_MCP_URL=http://172.30.0.1:9000`。
+- 上游故障语义：runner 不在 → `502 upstream_unreachable`（detail=ECONNREFUSED）；超时 → `504 upstream_timeout`。
+- 验收：`GWM_BASE_URL=https://mcp.<domain> GWM_ADMIN_PASSWORD=... node scripts/smoke-upstream.mjs`
+  （发现→DCR→授权→token→tools/list→tools/call→refresh 全链路）。
+
+## 更新部署（含回滚锚点）
+
+```bash
+# 0) 先用当前镜像打回滚锚点（幂等，可重复）
+ssh vps1 'docker tag gemini-web-mcp:local gemini-web-mcp:prev || true'
+
+# 1) 从 main 浅克隆并构建（不在 VPS 上常驻源码树）
+ssh vps1 'cd /srv/gemini-web-mcp && rm -rf _tmp && git clone --depth 1 https://github.com/ROM4n2/gemini-web-mcp.git _tmp \
+  && docker build -q -f _tmp/docker/Dockerfile -t gemini-web-mcp:local _tmp && rm -rf _tmp'
+
+# 2) 重建 gateway（vhost / edge / harbor 不动）
+ssh vps1 'cd /srv/gemini-web-mcp && docker compose up -d --force-recreate gateway'
+
+# 3) 验收（只读，失败非零退出）
+ssh vps1 'bash -s' < scripts/verify-live.sh
+
+# 4) 全链路冒烟：在本机跑（脚本要 Node ≥22；口令从 VPS 读入环境变量，不落盘不打印）
+GWM_BASE_URL=https://mcp.<domain> \
+GWM_ADMIN_PASSWORD="$(ssh vps1 'sed -n "s/^ADMIN_PASSWORD=//p" /root/.gwm-admin-secret')" \
+node scripts/smoke-upstream.mjs
+```
+
+回滚（30 秒内，不需要重建镜像）：
+
+```bash
+ssh vps1 'docker tag gemini-web-mcp:prev gemini-web-mcp:local && cd /srv/gemini-web-mcp && docker compose up -d --force-recreate gateway'
+```
+
+注意：
+- `.env` 在 M4 不改（`UPSTREAM_MCP_URL` 保持缺省，行为与部署前等价）；M5 才加该键。
+- gateway 重建期间 `/mcp` 短暂 502（约数秒），已连接的 Gemini 会话会在下次请求自动重试。
+
 ## 关停与回滚
 
 - 按需停机：`docker compose stop gateway`（edge 不动，无上游即无暴露面）

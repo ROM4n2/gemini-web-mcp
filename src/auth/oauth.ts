@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export type Client = { readonly clientId: string; readonly name: string; readonly redirectUris: readonly string[]; readonly secretHash?: string };
-export type TokenRecord = { readonly hash: string; readonly clientId: string; readonly scope: string; readonly resource: string; readonly expiresAt: number; readonly family: string; readonly type: 'access' | 'refresh'; readonly graceUntil?: number };
+export type TokenRecord = { readonly hash: string; readonly clientId: string; readonly scope: string; readonly resource: string; readonly expiresAt: number; readonly family: string; readonly type: 'access' | 'refresh'; readonly graceUntil?: number; readonly consumedAt?: number };
 export type AuthCode = { readonly code: string; readonly clientId: string; readonly redirectUri: string; readonly challenge: string; readonly scope: string; readonly resource: string; readonly expiresAt: number };
 
 export class OAuthError extends Error {
@@ -25,47 +25,72 @@ export function verifyPkce(verifier: string, challenge: string): boolean {
 
 export type OAuthStore = ReturnType<typeof createOAuthStore>;
 
-export function createOAuthStore(now: () => number = Date.now) {
-  const clients = new Map<string, Client>();
-  const codes = new Map<string, AuthCode>();
-  const tokens = new Map<string, TokenRecord>();
+const REFRESH_GRACE_MS = 30_000;
+const REFRESH_TTL_MS = 30 * 86_400_000;
+
+export type OAuthStoreSeed = {
+  readonly clients?: Map<string, Client>;
+  readonly codes?: Map<string, AuthCode>;
+  readonly tokens?: Map<string, TokenRecord>;
+};
+
+export function createOAuthStore(now: () => number = Date.now, seed: OAuthStoreSeed = {}) {
+  const clients = seed.clients ?? new Map<string, Client>();
+  const codes = seed.codes ?? new Map<string, AuthCode>();
+  const tokens = seed.tokens ?? new Map<string, TokenRecord>();
+  const revokeFamily = (family: string): void => {
+    for (const [hash, rec] of tokens) if (rec.family === family) tokens.delete(hash);
+  };
+  const issuePair = (input: { clientId: string; scope: string; resource: string; family?: string }): { access: string; refresh: string; expiresIn: number } => {
+    const family = input.family ?? b64url(randomBytes(12));
+    const access = b64url(randomBytes(32));
+    const refresh = b64url(randomBytes(32));
+    tokens.set(sha256(access), { hash: sha256(access), clientId: input.clientId, scope: input.scope, resource: input.resource, expiresAt: now() + 3_600_000, family, type: 'access' });
+    tokens.set(sha256(refresh), { hash: sha256(refresh), clientId: input.clientId, scope: input.scope, resource: input.resource, expiresAt: now() + REFRESH_TTL_MS, family, type: 'refresh' });
+    return { access, refresh, expiresIn: 3600 };
+  };
+  const registerClient = (input: { name: string; redirectUris: readonly string[] }): Client => {
+    if (input.redirectUris.length === 0) throw new OAuthError('invalid_client_metadata', 'redirect_uris required');
+    const clientId = `gwm-${randomBytes(9).toString('hex')}`;
+    const client: Client = { clientId, name: input.name, redirectUris: [...input.redirectUris] };
+    clients.set(clientId, client);
+    return client;
+  };
+  const issueCode = (input: Omit<AuthCode, 'code' | 'expiresAt'>): string => {
+    const code = b64url(randomBytes(32));
+    codes.set(code, { ...input, code, expiresAt: now() + 300_000 });
+    return code;
+  };
+  /** 只有在成功兑换时才消费 code（失败不烧码，避免“内存已删/磁盘仍在”的重启复活，见 ADR 0003）。 */
+  const consumeCode = (input: { code: string; clientId?: string; redirectUri: string; verifier: string; resource: string }): AuthCode => {
+    const rec = codes.get(input.code);
+    if (!rec) throw new OAuthError('invalid_grant', 'unknown code');
+    if (rec.expiresAt < now()) {
+      codes.delete(input.code);
+      throw new OAuthError('invalid_grant', 'code expired');
+    }
+    // 公共客户端允许省略 client_id（RFC 6749 允许），code 本身已绑定 client
+    if (input.clientId && rec.clientId !== input.clientId) throw new OAuthError('invalid_grant', 'client mismatch');
+    if (rec.redirectUri !== input.redirectUri) throw new OAuthError('invalid_grant', 'redirect_uri mismatch');
+    if (rec.resource !== input.resource) throw new OAuthError('invalid_grant', 'resource mismatch');
+    if (!verifyPkce(input.verifier, rec.challenge)) throw new OAuthError('invalid_grant', 'pkce verification failed');
+    codes.delete(input.code);
+    return rec;
+  };
+  const exchangeCode = (input: { code: string; clientId?: string; redirectUri: string; verifier: string; resource: string }): { access: string; refresh: string; expiresIn: number; scope: string } => {
+    const rec = consumeCode(input);
+    const issued = issuePair({ clientId: rec.clientId, scope: rec.scope, resource: rec.resource });
+    return { ...issued, scope: rec.scope };
+  };
   return {
     clients,
     codes,
     tokens,
-    registerClient(input: { name: string; redirectUris: readonly string[] }): Client {
-      if (input.redirectUris.length === 0) throw new OAuthError('invalid_client_metadata', 'redirect_uris required');
-      const clientId = `gwm-${randomBytes(9).toString('hex')}`;
-      const client: Client = { clientId, name: input.name, redirectUris: [...input.redirectUris] };
-      clients.set(clientId, client);
-      return client;
-    },
-    issueCode(input: Omit<AuthCode, 'code' | 'expiresAt'>): string {
-      const code = b64url(randomBytes(32));
-      codes.set(code, { ...input, code, expiresAt: now() + 300_000 });
-      return code;
-    },
-    consumeCode(input: { code: string; clientId?: string; redirectUri: string; verifier: string; resource: string }): AuthCode {
-      const rec = codes.get(input.code);
-      if (!rec) throw new OAuthError('invalid_grant', 'unknown code');
-      codes.delete(input.code);
-      if (rec.expiresAt < now()) throw new OAuthError('invalid_grant', 'code expired');
-      // 公共客户端允许省略 client_id（RFC 6749 允许），code 本身已绑定 client
-      if (input.clientId && rec.clientId !== input.clientId) throw new OAuthError('invalid_grant', 'client mismatch');
-      if (rec.redirectUri !== input.redirectUri) throw new OAuthError('invalid_grant', 'redirect_uri mismatch');
-      if (rec.resource !== input.resource) throw new OAuthError('invalid_grant', 'resource mismatch');
-      if (!verifyPkce(input.verifier, rec.challenge)) throw new OAuthError('invalid_grant', 'pkce verification failed');
-      return rec;
-    },
-    issueToken(input: { clientId: string; scope: string; resource: string; family?: string }): { access: string; refresh: string; expiresIn: number } {
-      const family = input.family ?? b64url(randomBytes(12));
-      const access = b64url(randomBytes(32));
-      const refresh = b64url(randomBytes(32));
-      const expiresAt = now() + 3_600_000;
-      tokens.set(sha256(access), { hash: sha256(access), clientId: input.clientId, scope: input.scope, resource: input.resource, expiresAt, family, type: 'access' });
-      tokens.set(sha256(refresh), { hash: sha256(refresh), clientId: input.clientId, scope: input.scope, resource: input.resource, expiresAt: now() + 30 * 86_400_000, family, type: 'refresh' });
-      return { access, refresh, expiresIn: 3600 };
-    },
+    registerClient,
+    issueCode,
+    consumeCode,
+    exchangeCode,
+    issueToken: issuePair,
     verifyAccess(token: string, resource: string): TokenRecord {
       const rec = tokens.get(sha256(token));
       if (!rec || rec.type !== 'access') throw new OAuthError('invalid_token', 'unknown token');
@@ -78,9 +103,27 @@ export function createOAuthStore(now: () => number = Date.now) {
       if (scope === 'write') return granted.includes('mcp:write');
       return granted.includes('mcp:read') || granted.includes('mcp:write') || granted.includes('mcp:tools');
     },
-    revokeFamily(family: string): void {
-      for (const [hash, rec] of tokens) if (rec.family === family) tokens.delete(hash);
+    /**
+     * RFC 6749 §6 refresh grant; RFC 9700 §2.2.2 requires rotation for public clients (§4.14 mechanics).
+     * A consumed refresh token is kept as a tombstone so replay can be detected; replay inside the
+     * grace window is treated as a client retry (no family revocation), replay after it revokes the family.
+     */
+    consumeRefresh(input: { token: string; clientId?: string; resource?: string }): { access: string; refresh: string; expiresIn: number; scope: string } {
+      const rec = tokens.get(sha256(input.token));
+      if (!rec || rec.type !== 'refresh') throw new OAuthError('invalid_grant', 'unknown refresh token');
+      if (rec.expiresAt < now()) throw new OAuthError('invalid_grant', 'refresh token expired');
+      if (input.clientId && rec.clientId !== input.clientId) throw new OAuthError('invalid_grant', 'client mismatch');
+      if (input.resource && rec.resource !== input.resource) throw new OAuthError('invalid_grant', 'resource mismatch');
+      if (rec.consumedAt !== undefined) {
+        if (now() - rec.consumedAt <= REFRESH_GRACE_MS) throw new OAuthError('invalid_grant', 'refresh token already rotated');
+        revokeFamily(rec.family);
+        throw new OAuthError('invalid_grant', 'refresh token reuse detected');
+      }
+      const rotated = issuePair({ clientId: rec.clientId, scope: rec.scope, resource: rec.resource, family: rec.family });
+      tokens.set(rec.hash, { ...rec, consumedAt: now() });
+      return { access: rotated.access, refresh: rotated.refresh, expiresIn: rotated.expiresIn, scope: rec.scope };
     },
+    revokeFamily,
   };
 }
 

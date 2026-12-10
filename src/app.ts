@@ -20,6 +20,7 @@ export type AppDeps = {
   readonly limiter?: RateLimiter;
   readonly limits?: Partial<LimitConfig>;
   readonly upstreamMcpUrl?: string;
+  readonly upstreamTimeoutMs?: number;
   readonly ctx: ToolContext;
   readonly store?: ReturnType<typeof createOAuthStore>;
 };
@@ -144,14 +145,32 @@ export function createApp(deps: AppDeps): Hono {
     const blocked = limited(c, L.oauthTokenPerMinute, L.oauthTokenBurst);
     if (blocked) return blocked;
     const body = await safeBody(c);
+    const grant = String(body.grant_type ?? '');
     try {
-      if (body.grant_type !== 'authorization_code') throw new OAuthError('unsupported_grant_type', 'only authorization_code');
-      const rec = store.consumeCode({ code: String(body.code ?? ''), clientId: String(body.client_id ?? ''), redirectUri: String(body.redirect_uri ?? ''), verifier: String(body.code_verifier ?? ''), resource: String(body.resource ?? resource) });
-      const issued = store.issueToken({ clientId: rec.clientId, scope: rec.scope, resource: rec.resource });
-      return c.json({ access_token: issued.access, refresh_token: issued.refresh, token_type: 'Bearer', expires_in: issued.expiresIn, scope: rec.scope });
+      if (grant === 'authorization_code') {
+        // 单次落盘：兑换 code 与签发令牌必须在同一事务里，避免“code 已消费、令牌未落盘”
+        const clientId = String(body.client_id ?? '');
+        const issued = store.exchangeCode({
+          code: String(body.code ?? ''),
+          ...(clientId ? { clientId } : {}),
+          redirectUri: String(body.redirect_uri ?? ''),
+          verifier: String(body.code_verifier ?? ''),
+          resource: String(body.resource ?? resource),
+        });
+        return c.json({ access_token: issued.access, refresh_token: issued.refresh, token_type: 'Bearer', expires_in: issued.expiresIn, scope: issued.scope });
+      }
+      if (grant === 'refresh_token') {
+        const rotated = store.consumeRefresh({
+          token: String(body.refresh_token ?? ''),
+          ...(body.client_id ? { clientId: String(body.client_id) } : {}),
+          ...(body.resource ? { resource: String(body.resource) } : {}),
+        });
+        return c.json({ access_token: rotated.access, refresh_token: rotated.refresh, token_type: 'Bearer', expires_in: rotated.expiresIn, scope: rotated.scope });
+      }
+      throw new OAuthError('unsupported_grant_type', `unsupported grant_type: ${grant || '(missing)'}`);
     } catch (err) {
       const e = err as OAuthError;
-      console.warn(`[oauth] token error: ${e.code} (${e.message})`);
+      console.warn(`[oauth] token error: ${e.code} (grant=${grant || 'missing'}: ${e.message})`);
       return c.json({ error: e.code ?? 'invalid_grant', error_description: e.message }, 400);
     }
   });
@@ -164,17 +183,40 @@ export function createApp(deps: AppDeps): Hono {
     return c.json({ revoked: Boolean(rec) });
   });
 
-  const passthrough = async (c: Context): Promise<Response> => {
+  /** 转发到本机执行器（经反向隧道到达）；网关只做认证与策略，不碰用户文件。 */
+  const forwardUpstream = async (c: Context, method: 'GET' | 'POST', payload?: string): Promise<Response> => {
     if (!deps.upstreamMcpUrl) return c.json({ error: 'not_configured' }, 503);
-    const up = await fetch(`${deps.upstreamMcpUrl}/mcp`, {
-      method: 'GET',
-      headers: { accept: c.req.header('accept') ?? 'text/event-stream' },
-      signal: AbortSignal.timeout(3_600_000),
-    });
-    return c.body(up.body as ReadableStream, up.status as 200);
+    const headers: Record<string, string> = {
+      accept: c.req.header('accept') ?? 'application/json, text/event-stream',
+      'content-type': c.req.header('content-type') ?? 'application/json',
+    };
+    const sessionId = c.req.header('mcp-session-id');
+    if (sessionId) headers['mcp-session-id'] = sessionId;
+    const timeoutMs = deps.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
+    let up: Response;
+    try {
+      up = await fetch(`${deps.upstreamMcpUrl}/mcp`, {
+        method,
+        headers,
+        ...(payload === undefined ? {} : { body: payload }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      return upstreamFailure(c, method, err);
+    }
+    const outHeaders: Record<string, string> = { 'content-type': up.headers.get('content-type') ?? 'application/json' };
+    const upstreamSession = up.headers.get('mcp-session-id');
+    if (upstreamSession) outHeaders['mcp-session-id'] = upstreamSession;
+    // GET 用于 SSE：保持流式透传（body 阶段的错误只能表现为流中断）；POST 缓冲后统一映射 502/504
+    if (method === 'GET') return c.body(up.body as ReadableStream, up.status as 200, outHeaders);
+    try {
+      return c.body(await up.text(), up.status as 200, outHeaders);
+    } catch (err) {
+      return upstreamFailure(c, method, err);
+    }
   };
 
-  app.get('/mcp', passthrough);
+  app.get('/mcp', (c) => forwardUpstream(c, 'GET'));
 
   app.post('/mcp', async (c) => {
     const blocked = limited(c, L.mcpPerMinute, L.mcpBurst);
@@ -197,20 +239,7 @@ export function createApp(deps: AppDeps): Hono {
     const body = await safeBody(c);
     const denial = authorizeCall(body, record, store);
     if (denial) return c.json({ error: denial.error }, denial.status);
-      if (deps.upstreamMcpUrl) {
-      // 转发到本机执行器（经反向隧道到达），网关只做认证与策略，不碰用户文件
-      const upstream = await fetch(`${deps.upstreamMcpUrl}/mcp`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: c.req.header('accept') ?? 'application/json, text/event-stream',
-        },
-        body: JSON.stringify(body),
-      });
-      const text = await upstream.text();
-      c.header('content-type', upstream.headers.get('content-type') ?? 'application/json');
-      return c.body(text, upstream.status as 200);
-    }
+    if (deps.upstreamMcpUrl) return forwardUpstream(c, 'POST', JSON.stringify(body));
     const server = createMcpServer(deps.ctx);
     const transport = createTransport();
     await server.connect(transport);
@@ -218,6 +247,25 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   return app;
+}
+
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 600_000;
+
+/** 对外只暴露错误类别（cause.code / 错误名），完整 message 只进服务端日志，避免泄露内部主机端口。 */
+function describeUpstreamError(err: unknown): string {
+  if (!(err instanceof Error)) return 'unknown';
+  const cause = (err as { cause?: { code?: string } }).cause;
+  return cause?.code ?? err.name;
+}
+
+function upstreamFailure(c: Context, method: string, err: unknown): Response {
+  const detail = describeUpstreamError(err);
+  const timedOut = err instanceof Error && err.name === 'TimeoutError';
+  const cause = (err as { cause?: { message?: string } }).cause;
+  console.warn(`[upstream] ${method} failed (${detail}): ${err instanceof Error ? err.message : String(err)}${cause?.message ? ' / ' + cause.message : ''}`);
+  return timedOut
+    ? c.json({ error: 'upstream_timeout', detail }, 504)
+    : c.json({ error: 'upstream_unreachable', detail }, 502);
 }
 
 export function isAllowedRedirect(uri: string, hosts: readonly string[]): boolean {

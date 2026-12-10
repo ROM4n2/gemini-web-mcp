@@ -38,3 +38,16 @@ it('requires ADMIN_PASSWORD_HASH in production (fail-closed)', () => {
   expect(() => loadConfig({ ...base, NODE_ENV: 'production' } as any)).toThrow(ConfigError);
   expect(() => loadConfig({ ...base, NODE_ENV: 'production', ADMIN_PASSWORD_HASH: 'scrypt:' + 'a'.repeat(32) + ':' + 'b'.repeat(64) } as any)).not.toThrow();
 });
+
+it('binds loopback by default and honours an explicit HOST', () => {
+  expect(loadConfig({ ...base } as any).host).toBe('127.0.0.1');
+  expect(loadConfig({ ...base, HOST: '0.0.0.0' } as any).host).toBe('0.0.0.0');
+  expect(loadConfig({ ...base, HOST: '  ' } as any).host).toBe('127.0.0.1');
+});
+
+it('defaults the upstream timeout and clamps overrides', () => {
+  expect(loadConfig({ ...base } as any).upstreamTimeoutMs).toBe(600_000);
+  expect(loadConfig({ ...base, UPSTREAM_TIMEOUT_MS: '50' } as any).upstreamTimeoutMs).toBe(1_000);
+  expect(loadConfig({ ...base, UPSTREAM_TIMEOUT_MS: '7200000' } as any).upstreamTimeoutMs).toBe(3_600_000);
+  expect(loadConfig({ ...base, UPSTREAM_TIMEOUT_MS: '120000' } as any).upstreamTimeoutMs).toBe(120_000);
+});
