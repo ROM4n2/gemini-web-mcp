@@ -49,9 +49,12 @@ export function createOAuthStore(now: () => number = Date.now, seed: OAuthStoreS
     tokens.set(sha256(refresh), { hash: sha256(refresh), clientId: input.clientId, scope: input.scope, resource: input.resource, expiresAt: now() + REFRESH_TTL_MS, family, type: 'refresh' });
     return { access, refresh, expiresIn: 3600 };
   };
-  const registerClient = (input: { name: string; redirectUris: readonly string[] }): Client => {
+  const registerClient = (input: { name: string; redirectUris: readonly string[]; clientId?: string }): Client => {
     if (input.redirectUris.length === 0) throw new OAuthError('invalid_client_metadata', 'redirect_uris required');
-    const clientId = `gwm-${randomBytes(9).toString('hex')}`;
+    if (input.clientId !== undefined && !/^[A-Za-z0-9._~-]{8,64}$/.test(input.clientId)) {
+      throw new OAuthError('invalid_client_metadata', 'client_id has an unexpected shape');
+    }
+    const clientId = input.clientId ?? `gwm-${randomBytes(9).toString('hex')}`;
     const client: Client = { clientId, name: input.name, redirectUris: [...input.redirectUris] };
     clients.set(clientId, client);
     return client;

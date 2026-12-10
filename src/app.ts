@@ -136,8 +136,9 @@ export function createApp(deps: AppDeps): Hono {
       // 这里按“公开 DCR 的同一准入规则”即时补登记：仅当 redirect_uri 属于受信 Google 回调域。
       // 真正的门禁仍是下面的管理员 cookie + PKCE S256，安全性不变。
       if (!isAllowedRedirect(redirectUri, redirectHosts)) return c.json({ error: 'invalid_client' }, 400);
-      client = store.registerClient({ name: 'gemini-recovered', redirectUris: [redirectUri] });
-      console.warn('[oauth] auto-registered unknown client_id from ' + new URL(redirectUri).hostname + ' (stale DCR cache)');
+      // 必须**沿用客户端出示的 client_id**：token 端点仍会用这个 id 兑换 code（否则 client mismatch）。
+      client = store.registerClient({ name: 'gemini-recovered', redirectUris: [redirectUri], clientId: String(q.client_id) });
+      console.warn('[oauth] adopted unknown client_id ' + String(q.client_id) + ' from ' + new URL(redirectUri).hostname + ' (stale DCR cache)');
     }
     if (!client.redirectUris.includes(redirectUri)) return c.json({ error: 'invalid_request', detail: 'redirect_uri not registered' }, 400);
     if (q.code_challenge_method !== 'S256' || !q.code_challenge) return c.json({ error: 'invalid_request', detail: 'S256 required' }, 400);

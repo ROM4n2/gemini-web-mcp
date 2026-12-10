@@ -103,7 +103,7 @@ it('recovers when Gemini presents a stale DCR client_id after redeploy', async (
   expect(res.status).toBe(302);
   const code = new URL(res.headers.get('location') ?? 'https://x/').searchParams.get('code') ?? '';
   expect(code.length).toBeGreaterThan(10);
-  const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier, resource: PUBLIC + '/mcp' });
+  const form = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: 'gwm-stale-from-previous-deployment', redirect_uri: redirect, code_verifier: verifier, resource: PUBLIC + '/mcp' });
   const tok = await app.request('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form.toString() });
   expect(tok.status).toBe(200);
 });
