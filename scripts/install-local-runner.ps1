@@ -1,0 +1,102 @@
+<#
+  安装“本机执行器”（runner）+ 反向隧道为 Windows 计划任务（登录即启动、失败自动重启）。
+  用法（仓库根目录）：
+    .\scripts\install-local-runner.ps1 -WorkspacesDir 'D:\Code' -VpsHost vps1 -RunnerSecret <32+ 字符随机串>
+  产物：
+    %LOCALAPPDATA%\gwm\config.json   运行参数（不含密钥）
+    %LOCALAPPDATA%\gwm\secret.txt    runner 共享密钥（icacls 仅当前用户）
+    %LOCALAPPDATA%\gwm\audit.jsonl   工具调用审计（默认 30 天 / 20000 行 / 5MB，自动清理最旧）
+  卸载：.\scripts\install-local-runner.ps1 -Uninstall
+#>
+param(
+  [string]$WorkspacesDir = 'D:\Code',
+  [string]$VpsHost = 'vps1',
+  [int]$Port = 9000,
+  [string]$RunnerSecret = $env:RUNNER_SHARED_SECRET,
+  [int]$AuditRetentionDays = 30,
+  [int]$AuditMaxLines = 20000,
+  [int]$AuditMaxBytes = 5242880,
+  [switch]$Uninstall,
+  [switch]$Purge
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$data = Join-Path $env:LOCALAPPDATA 'gwm'
+New-Item -ItemType Directory -Force -Path $data | Out-Null
+
+$runnerTask = 'gwm-runner'
+$tunnelTask = 'gwm-runner-tunnel'
+
+if ($Uninstall) {
+  foreach ($t in @($runnerTask, $tunnelTask)) {
+    if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
+      Unregister-ScheduledTask -TaskName $t -Confirm:$false
+      Write-Host ('removed task ' + $t)
+    }
+  }
+  Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*dist*runner.js*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  Get-CimInstance Win32_Process -Filter "Name = 'ssh.exe'" | Where-Object { $_.CommandLine -like '*9000:127.0.0.1:9000*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  if ($Purge) {
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $data 'secret.txt'), (Join-Path $data 'config.json')
+    Write-Host 'purged secret and config'
+  } else {
+    Write-Host ('data kept at ' + $data + ' (use -Purge to delete the shared secret)')
+  }
+  exit 0
+}
+
+if (-not $RunnerSecret -or $RunnerSecret.Length -lt 32) {
+  throw 'RunnerSecret is required and must be at least 32 characters'
+}
+if (-not (Test-Path (Join-Path $repo 'dist\runner.js'))) {
+  throw ('dist\runner.js missing - run "npm run build" in ' + $repo + ' first')
+}
+
+$secretFile = Join-Path $data 'secret.txt'
+Set-Content -Path $secretFile -Value $RunnerSecret -NoNewline -Encoding ASCII
+$aclUser = $env:USERDOMAIN + '\' + $env:USERNAME
+& icacls.exe $secretFile /inheritance:r /grant:r ($aclUser + ':(R,W)') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw ('icacls failed to restrict ' + $secretFile + ' (exit ' + $LASTEXITCODE + ')') }
+
+$nodeExe = (Get-Command node -ErrorAction Stop).Source
+$pwshExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+if (-not $pwshExe) { $pwshExe = (Get-Command powershell.exe -ErrorAction Stop).Source }
+
+$configPath = Join-Path $data 'config.json'
+$config = [ordered]@{
+  workspacesDir      = $WorkspacesDir
+  repoDir            = $repo
+  dataDir            = $data
+  port               = $Port
+  secretFile         = $secretFile
+  nodeExe            = $nodeExe
+  pwshExe            = $pwshExe
+  audit              = 'on'
+  auditRetentionDays = $AuditRetentionDays
+  auditMaxLines      = $AuditMaxLines
+  auditMaxBytes      = $AuditMaxBytes
+}
+$config | ConvertTo-Json | Set-Content -Path $configPath -Encoding UTF8
+
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+$principal = New-ScheduledTaskPrincipal -UserId ($env:USERDOMAIN + '\' + $env:USERNAME) -LogonType Interactive -RunLevel Limited
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User ($env:USERDOMAIN + '\' + $env:USERNAME)
+
+$runnerAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\runner-start.ps1" -ConfigPath "' + $configPath + '"')
+$tunnelAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\reverse-tunnel.ps1" -VpsHost ' + $VpsHost)
+
+foreach ($pair in @(@($runnerTask, $runnerAction), @($tunnelTask, $tunnelAction))) {
+  $name = $pair[0]
+  $action = $pair[1]
+  if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
+  Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'gemini-web-mcp local executor' | Out-Null
+  Start-ScheduledTask -TaskName $name
+  Write-Host ('task ' + $name + ' registered and started')
+}
+
+Start-Sleep -Seconds 3
+$health = try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 ('http://127.0.0.1:' + $Port + '/healthz')).Content } catch { 'unreachable: ' + $_.Exception.Message }
+Write-Host ('runner healthz: ' + $health)
+Write-Host ('audit log: ' + (Join-Path $data 'audit.jsonl') + ' (retention ' + $AuditRetentionDays + 'd / ' + $AuditMaxLines + ' lines / ' + $AuditMaxBytes + 'B)')
+Write-Host ('tunnel log: ' + (Join-Path $data 'runner-tunnel.log'))

@@ -65,7 +65,7 @@ describe('gateway upstream proxy mode', () => {
     });
     served.push(upstream);
 
-    const app = createApp({ ...base, adminPasswordHash: scryptHash(PASSWORD), upstreamMcpUrl: upstream.url });
+    const app = createApp({ ...base, adminPasswordHash: scryptHash(PASSWORD), upstreamMcpUrl: upstream.url, runnerSharedSecret: 'shared-secret-for-tests' });
     const token = await accessToken(app);
     const res = await app.request('/mcp', {
       method: 'POST',
@@ -79,9 +79,20 @@ describe('gateway upstream proxy mode', () => {
     expect(seen.headers['mcp-session-id']).toBe('client-session-9');
     expect(seen.headers.accept).toContain('application/json');
     expect(seen.headers.authorization).toBeUndefined();
+    expect(seen.headers['x-gwm-runner-secret']).toBe('shared-secret-for-tests');
     expect(res.headers.get('mcp-session-id')).toBe('upstream-session-1');
     expect(res.headers.get('content-type')).toContain('application/json');
     expect(JSON.parse(seen.body).method).toBe('tools/list');
+  });
+
+  it('requires a bearer token on GET /mcp too (GET reaches the runner as well)', async () => {
+    const upstream = await startUpstream((_req, _body, res) => res.end('ok'));
+    served.push(upstream);
+    const app = createApp({ ...base, adminPasswordHash: scryptHash(PASSWORD), upstreamMcpUrl: upstream.url });
+    const anon = await app.request('/mcp', { method: 'GET', headers: { accept: 'text/event-stream' } });
+    expect(anon.status).toBe(401);
+    const spoofed = await app.request('/mcp', { method: 'GET', headers: { accept: 'text/event-stream', authorization: 'Bearer not-a-token' } });
+    expect(spoofed.status).toBe(401);
   });
 
   it('propagates an upstream error status and body unchanged', async () => {
@@ -141,7 +152,8 @@ describe('gateway upstream proxy mode', () => {
     });
     served.push(upstream);
     const app = createApp({ ...base, adminPasswordHash: scryptHash(PASSWORD), upstreamMcpUrl: upstream.url });
-    const res = await app.request('/mcp', { method: 'GET', headers: { accept: 'text/event-stream' } });
+    const token = await accessToken(app);
+    const res = await app.request('/mcp', { method: 'GET', headers: { accept: 'text/event-stream', authorization: 'Bearer ' + token } });
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/event-stream');
     expect(res.headers.get('mcp-session-id')).toBe('sse-1');

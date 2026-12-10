@@ -22,6 +22,7 @@ export type Config = {
   readonly upstreamMcpUrl?: string;
   readonly upstreamTimeoutMs: number;
   readonly runnerMode: boolean;
+  readonly runnerSharedSecret?: string;
 };
 
 const DEFAULT_REDIRECT_HOSTS = 'gemini.google.com,aistudio.google.com,accounts.google.com,localhost,127.0.0.1';
@@ -56,6 +57,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
 
   const runnerMode = runnerModeEarly;
+  const runnerSecretRaw = (env.RUNNER_SHARED_SECRET ?? '').trim();
+  const runnerSharedSecret = runnerSecretRaw.length >= 32 ? runnerSecretRaw : undefined;
   const upstreamRaw = (env.UPSTREAM_MCP_URL ?? '').trim();
   const upstreamMcpUrl = upstreamRaw ? upstreamRaw.replace(/\/$/, '') : undefined;
   // 转发超时：默认 10 分钟（sync 工具 ≤15s，background 立即返回；publish_changes 的 git push 无上界，故可调）
@@ -85,6 +88,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     execSyncBudgetMs: clamp(toInt(env.EXEC_SYNC_BUDGET_MS, 12_000), 500, 15_000),
     execMaxDurationSec: clamp(toInt(env.EXEC_MAX_DURATION_SEC, 300), 5, 3_600),
     runnerMode,
+    ...(runnerSharedSecret ? { runnerSharedSecret } : {}),
     upstreamTimeoutMs,
     ...(upstreamMcpUrl ? { upstreamMcpUrl } : {}),
   };
