@@ -108,6 +108,34 @@ it('recovers when Gemini presents a stale DCR client_id after redeploy', async (
   expect(tok.status).toBe(200);
 });
 
+it('accepts a rotated redirect_uri for a known client when the host is trusted', async () => {
+  const cookie = await login();
+  const reg = await app.request('/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'gemini', redirect_uris: ['https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-OLD'] }) });
+  const clientId = ((await reg.json()) as { client_id: string }).client_id;
+  const verifier = b64url(randomBytes(48));
+  const challenge = b64url(createHash('sha256').update(verifier).digest());
+  const rotated = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-NEW';
+  const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: rotated, code_challenge: challenge, code_challenge_method: 'S256', state: 's', scope: 'mcp:tools mcp:read mcp:write' });
+  const res = await app.request('/oauth/authorize?' + q.toString(), { headers: { cookie }, redirect: 'manual' });
+  expect(res.status).toBe(302);
+  const code = new URL(res.headers.get('location') ?? 'https://x/').searchParams.get('code') ?? '';
+  const form = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: rotated, code_verifier: verifier, resource: PUBLIC + '/mcp' });
+  const tok = await app.request('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form.toString() });
+  expect(tok.status).toBe(200);
+});
+
+it('still rejects a rotated redirect_uri pointing at an untrusted host', async () => {
+  const cookie = await login();
+  const reg = await app.request('/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'gemini', redirect_uris: ['https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-OLD'] }) });
+  const clientId = ((await reg.json()) as { client_id: string }).client_id;
+  const verifier = b64url(randomBytes(48));
+  const challenge = b64url(createHash('sha256').update(verifier).digest());
+  const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: 'https://evil.example/r/user_bound_custom-mcp', code_challenge: challenge, code_challenge_method: 'S256', scope: 'mcp:read' });
+  const res = await app.request('/oauth/authorize?' + q.toString(), { headers: { cookie }, redirect: 'manual' });
+  expect(res.status).toBe(400);
+  expect(((await res.json()) as { detail: string }).detail).toBe('redirect_uri not registered');
+});
+
 it('still rejects an unknown client_id with a disallowed redirect host', async () => {
   const cookie = await login();
   const verifier = b64url(randomBytes(48));
