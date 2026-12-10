@@ -29,9 +29,11 @@ New-Item -ItemType Directory -Force -Path $data | Out-Null
 
 $runnerTask = 'gwm-runner'
 $tunnelTask = 'gwm-runner-tunnel'
+$runnerGuard = 'gwm-runner-guard'
+$tunnelGuard = 'gwm-runner-tunnel-guard'
 
 if ($Uninstall) {
-  foreach ($t in @($runnerTask, $tunnelTask)) {
+  foreach ($t in @($runnerTask, $tunnelTask, $runnerGuard, $tunnelGuard)) {
     if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
       Unregister-ScheduledTask -TaskName $t -Confirm:$false
       Write-Host ('removed task ' + $t)
@@ -97,6 +99,20 @@ foreach ($pair in @(@($runnerTask, $runnerAction), @($tunnelTask, $tunnelAction)
   Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'gemini-web-mcp local executor' | Out-Null
   Start-ScheduledTask -TaskName $name
   Write-Host ('task ' + $name + ' registered and started')
+}
+
+# 看门狗：每 5 分钟检查一次。runner 守护查的是“node 进程是否存在”（任务停在 Ready 但进程已死也能救），
+# 隧道守护查任务状态。两个都 IgnoreNew，正常运行时不产生并发实例。
+$guardSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
+$guardTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+$runnerGuardCmd = 'if ((Get-ScheduledTask -TaskName ''gwm-runner'').State -ne ''Running'') { Start-ScheduledTask -TaskName ''gwm-runner'' } elseif (-not (Get-CimInstance Win32_Process -Filter "Name = ''node.exe''" | Where-Object { $_.CommandLine -like ''*dist*runner.js*'' })) { Start-ScheduledTask -TaskName ''gwm-runner'' }'
+$tunnelGuardCmd = 'if ((Get-ScheduledTask -TaskName ''gwm-runner-tunnel'').State -ne ''Running'') { Start-ScheduledTask -TaskName ''gwm-runner-tunnel'' }'
+foreach ($guard in @(@($runnerGuard, $runnerGuardCmd), @($tunnelGuard, $tunnelGuardCmd))) {
+  $guardName = $guard[0]
+  $guardAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -Command "' + $guard[1] + '"')
+  if (Get-ScheduledTask -TaskName $guardName -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $guardName -Confirm:$false }
+  Register-ScheduledTask -TaskName $guardName -Action $guardAction -Trigger $guardTrigger -Settings $guardSettings -Principal $principal -Description 'watchdog for gemini-web-mcp local executor' | Out-Null
+  Write-Host ('guard ' + $guardName + ' registered')
 }
 
 Start-Sleep -Seconds 3

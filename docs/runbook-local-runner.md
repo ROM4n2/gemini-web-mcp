@@ -23,8 +23,16 @@ npm run build
 
 安装脚本会：
 1. 写 `%LOCALAPPDATA%\gwm\secret.txt`（icacls 仅当前用户可读）与 `config.json`；
-2. 注册两个计划任务：`gwm-runner`（登录即启动，崩溃 3s 后自 restart 循环）与 `gwm-runner-tunnel`（断线指数退避重连，最长 60s）；
+2. 注册四个计划任务：
+   - `gwm-runner`：登录即启动；**node 以独立进程启动**（`Start-Process`），监督循环在 node 退出后 3s 重启；
+   - `gwm-runner-tunnel`：断线指数退避重连，最长 60s；
+   - `gwm-runner-guard` / `gwm-runner-tunnel-guard`：每 5 分钟看门狗，任务不在 Running（或 runner 的 node 进程消失）就拉起；
 3. 立即启动并打印 `/healthz` 结果。
+
+> 为什么 node 要独立进程：直接 `&` 调用时 node 与控制台同组，控制台事件（关闭窗口/Ctrl+C → 退出码 `0xC000013A`）
+> 会把它一起杀掉，计划任务停在 Ready、网关随后只能 502。独立进程 + 看门狗是双保险。
+> node 的 stdout/stderr 分别落在 `%LOCALAPPDATA%\gwm\runner.out.log` / `runner.err.log`（每次启动重写），
+> 监督循环的事件记在 `runner.log`。
 
 升级：代码更新后 `npm run build` 并**重跑一次 installer**（它会刷新 `config.json` 里的 node/pwsh 绝对路径）；
 

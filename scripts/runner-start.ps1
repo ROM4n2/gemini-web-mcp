@@ -20,9 +20,17 @@ $env:RUNNER_AUDIT_RETENTION_DAYS = [string]$config.auditRetentionDays
 $env:RUNNER_AUDIT_MAX_LINES = [string]$config.auditMaxLines
 $env:RUNNER_AUDIT_MAX_BYTES = [string]$config.auditMaxBytes
 $log = Join-Path $config.dataDir 'runner.log'
+$outLog = Join-Path $config.dataDir 'runner.out.log'
+$errLog = Join-Path $config.dataDir 'runner.err.log'
+$runnerJs = Join-Path $config.repoDir 'dist\runner.js'
 Set-Location $config.repoDir
+# 关键：用 Start-Process 让 node 脱离“监督者 pwsh”的控制台进程组。
+# 直接 & 调用时，控制台事件（关闭窗口/Ctrl+C，退出码 0xC000013A）会把 node 一起杀掉，
+# 计划任务随后停在 Ready，网关就只能 502。
 while ($true) {
-  & $config.nodeExe (Join-Path $config.repoDir 'dist\runner.js') 2>&1 | ForEach-Object { Add-Content -Path $log -Value ('{0} {1}' -f (Get-Date -Format o), $_) }
-  Add-Content -Path $log -Value ('{0} runner exited, restarting in {1}s' -f (Get-Date -Format o), $RestartDelaySec)
+  $proc = Start-Process -FilePath $config.nodeExe -ArgumentList @($runnerJs) -WorkingDirectory $config.repoDir -WindowStyle Hidden -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+  Add-Content -Path $log -Value ('{0} runner started pid={1}' -f (Get-Date -Format o), $proc.Id)
+  Wait-Process -Id $proc.Id
+  Add-Content -Path $log -Value ('{0} runner exited code={1}, restarting in {2}s' -f (Get-Date -Format o), $proc.ExitCode, $RestartDelaySec)
   Start-Sleep -Seconds $RestartDelaySec
 }
