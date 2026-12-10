@@ -29,14 +29,17 @@ New-Item -ItemType Directory -Force -Path $data | Out-Null
 
 $runnerTask = 'gwm-runner'
 $tunnelTask = 'gwm-runner-tunnel'
+$runnerGuard = 'gwm-runner-guard'
+$tunnelGuard = 'gwm-runner-tunnel-guard'
 
 if ($Uninstall) {
-  foreach ($t in @($runnerTask, $tunnelTask)) {
+  foreach ($t in @($runnerTask, $tunnelTask, $runnerGuard, $tunnelGuard)) {
     if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) {
       Unregister-ScheduledTask -TaskName $t -Confirm:$false
       Write-Host ('removed task ' + $t)
     }
   }
+  Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" | Where-Object { $_.CommandLine -like '*runner-start.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*dist*runner.js*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
   Get-CimInstance Win32_Process -Filter "Name = 'ssh.exe'" | Where-Object { $_.CommandLine -like '*9000:127.0.0.1:9000*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
   if ($Purge) {
@@ -90,6 +93,15 @@ $tunnelArgs = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' +
 if ($TunnelLog) { $tunnelArgs += ' -LogFile "' + (Join-Path $data 'runner-tunnel.log') + '"' }
 $tunnelAction = New-ScheduledTaskAction -Execute $pwshExe -Argument $tunnelArgs
 
+# 注册前先清掉旧实例：node 现在脱离控制台，不清就会「旧 node 占端口 + 新 supervisor 每 3s EADDRINUSE」。
+Get-CimInstance Win32_Process -Filter "Name = 'pwsh.exe'" | Where-Object { $_.CommandLine -like '*runner-start.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*dist*runner.js*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+# 等端口真正释放，避免新实例刚起就被旧监听挡住（单实例保护会因此退出）。
+for ($i = 0; $i -lt 20; $i++) {
+  if (-not (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 500
+}
+
 foreach ($pair in @(@($runnerTask, $runnerAction), @($tunnelTask, $tunnelAction))) {
   $name = $pair[0]
   $action = $pair[1]
@@ -97,6 +109,25 @@ foreach ($pair in @(@($runnerTask, $runnerAction), @($tunnelTask, $tunnelAction)
   Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'gemini-web-mcp local executor' | Out-Null
   Start-ScheduledTask -TaskName $name
   Write-Host ('task ' + $name + ' registered and started')
+}
+
+# 看门狗：每 5 分钟检查一次。runner 守护查的是“node 进程是否存在”（任务停在 Ready 但进程已死也能救），
+# 隧道守护查任务状态。两个都 IgnoreNew，正常运行时不产生并发实例。
+$guardSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
+$guardTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+# 守护逻辑放在独立 .ps1 里用 -File 调用，避免 -Command 内嵌引号被命令行解析吞掉（曾导致 guard 每次 exit=1）。
+$runnerGuardAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\runner-guard.ps1" -TaskName "' + $runnerTask + '" -HealthUrl "http://127.0.0.1:' + $Port + '/healthz"')
+$tunnelGuardCmd = 'if ((Get-ScheduledTask -TaskName ''gwm-runner-tunnel'').State -ne ''Running'') { Start-ScheduledTask -TaskName ''gwm-runner-tunnel'' }'
+foreach ($guard in @(@($runnerGuard, $null), @($tunnelGuard, $tunnelGuardCmd))) {
+  $guardName = $guard[0]
+  if ($guardName -eq $runnerGuard) {
+    $guardAction = $runnerGuardAction
+  } else {
+    $guardAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -Command "' + $guard[1] + '"')
+  }
+  if (Get-ScheduledTask -TaskName $guardName -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $guardName -Confirm:$false }
+  Register-ScheduledTask -TaskName $guardName -Action $guardAction -Trigger $guardTrigger -Settings $guardSettings -Principal $principal -Description 'watchdog for gemini-web-mcp local executor' | Out-Null
+  Write-Host ('guard ' + $guardName + ' registered')
 }
 
 Start-Sleep -Seconds 3
