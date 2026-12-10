@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createAuditLog, summarizeArgs } from '../src/core/auditLog.js';
+import { createAuditLog, redactArgs, summarizeArgs } from '../src/core/auditLog.js';
 
 const dirs: string[] = [];
 const tempFile = (): string => {
@@ -69,5 +69,13 @@ describe('audit log retention', () => {
     const big = summarizeArgs({ content: 'x'.repeat(5_000) });
     expect(big.length).toBeLessThan(240);
     expect(big.startsWith('len=')).toBe(true);
+  });
+
+  it('redacts credential-looking keys before logging', () => {
+    const summary = summarizeArgs({ token: 'ghp_should_not_appear', nested: { password: 'hunter2', file: 'a.ts' }, args: ['ok'] });
+    expect(summary).not.toContain('ghp_should_not_appear');
+    expect(summary).not.toContain('hunter2');
+    expect(summary).toContain('a.ts');
+    expect((redactArgs({ apiKey: 'k' }) as { apiKey: string }).apiKey).toBe('[redacted]');
   });
 });

@@ -16,7 +16,8 @@ param(
   [int]$AuditRetentionDays = 30,
   [int]$AuditMaxLines = 20000,
   [int]$AuditMaxBytes = 5242880,
-  [switch]$Uninstall
+  [switch]$Uninstall,
+  [switch]$Purge
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,7 +36,13 @@ if ($Uninstall) {
     }
   }
   Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*dist*runner.js*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-  Write-Host ('uninstalled (data kept at ' + $data + ')')
+  Get-CimInstance Win32_Process -Filter "Name = 'ssh.exe'" | Where-Object { $_.CommandLine -like '*9000:127.0.0.1:9000*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  if ($Purge) {
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $data 'secret.txt'), (Join-Path $data 'config.json')
+    Write-Host 'purged secret and config'
+  } else {
+    Write-Host ('data kept at ' + $data + ' (use -Purge to delete the shared secret)')
+  }
   exit 0
 }
 
@@ -48,7 +55,13 @@ if (-not (Test-Path (Join-Path $repo 'dist\runner.js'))) {
 
 $secretFile = Join-Path $data 'secret.txt'
 Set-Content -Path $secretFile -Value $RunnerSecret -NoNewline -Encoding ASCII
-icacls $secretFile /inheritance:r /grant:r ($env:USERNAME + ':(R,W)') | Out-Null
+$aclUser = $env:USERDOMAIN + '\' + $env:USERNAME
+& icacls.exe $secretFile /inheritance:r /grant:r ($aclUser + ':(R,W)') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw ('icacls failed to restrict ' + $secretFile + ' (exit ' + $LASTEXITCODE + ')') }
+
+$nodeExe = (Get-Command node -ErrorAction Stop).Source
+$pwshExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+if (-not $pwshExe) { $pwshExe = (Get-Command powershell.exe -ErrorAction Stop).Source }
 
 $configPath = Join-Path $data 'config.json'
 $config = [ordered]@{
@@ -57,6 +70,8 @@ $config = [ordered]@{
   dataDir            = $data
   port               = $Port
   secretFile         = $secretFile
+  nodeExe            = $nodeExe
+  pwshExe            = $pwshExe
   audit              = 'on'
   auditRetentionDays = $AuditRetentionDays
   auditMaxLines      = $AuditMaxLines
@@ -68,8 +83,8 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 $principal = New-ScheduledTaskPrincipal -UserId ($env:USERDOMAIN + '\' + $env:USERNAME) -LogonType Interactive -RunLevel Limited
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User ($env:USERDOMAIN + '\' + $env:USERNAME)
 
-$runnerAction = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\runner-start.ps1" -ConfigPath "' + $configPath + '"')
-$tunnelAction = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\reverse-tunnel.ps1" -VpsHost ' + $VpsHost)
+$runnerAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\runner-start.ps1" -ConfigPath "' + $configPath + '"')
+$tunnelAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\reverse-tunnel.ps1" -VpsHost ' + $VpsHost)
 
 foreach ($pair in @(@($runnerTask, $runnerAction), @($tunnelTask, $tunnelAction))) {
   $name = $pair[0]

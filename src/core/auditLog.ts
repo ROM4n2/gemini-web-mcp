@@ -62,8 +62,23 @@ export function createAuditLog(file: string, now: () => number = Date.now, polic
   return { file, append, prune };
 }
 
-/** 参数摘要：只留长度与首 200 字符，避免把大块代码/疑似密钥写进审计。 */
+const SENSITIVE_KEY = /(token|secret|password|passwd|credential|authorization|api[-_]?key|private[-_]?key)/i;
+
+/** 敏感键的值先脱敏，再截断；避免把令牌/口令写进审计文件。 */
+export function redactArgs(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((v) => redactArgs(v));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = SENSITIVE_KEY.test(k) ? '[redacted]' : redactArgs(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** 参数摘要：脱敏后只留长度与首 200 字符，避免把大块代码/疑似密钥写进审计。 */
 export function summarizeArgs(args: unknown): string {
-  const text = JSON.stringify(args ?? {});
+  const text = JSON.stringify(redactArgs(args ?? {}));
   return 'len=' + text.length + ' ' + text.slice(0, 200);
 }

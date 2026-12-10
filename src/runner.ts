@@ -51,15 +51,20 @@ export function createRunnerApp(opts: RunnerOptions): Hono {
     const transport = createTransport();
     await server.connect(transport);
     const response = await transport.handleRequest(c.req.raw, { parsedBody: body });
+    // 审计是旁路：写失败绝不能把已执行完的工具调用变成 500（否则客户端重试会重复副作用）。
     if (opts.audit && body.method === 'tools/call') {
-      const params = (body.params ?? {}) as { name?: string; arguments?: unknown };
-      opts.audit.append({
-        at: new Date().toISOString(),
-        tool: String(params.name ?? 'unknown'),
-        args: summarizeArgs(params.arguments),
-        ms: Date.now() - startedAt,
-        ok: response.status < 400,
-      });
+      try {
+        const params = (body.params ?? {}) as { name?: string; arguments?: unknown };
+        opts.audit.append({
+          at: new Date().toISOString(),
+          tool: String(params.name ?? 'unknown'),
+          args: summarizeArgs(params.arguments),
+          ms: Date.now() - startedAt,
+          ok: response.status < 400,
+        });
+      } catch (err) {
+        console.warn('[runner] audit append failed (ignored): ' + (err instanceof Error ? err.message : String(err)));
+      }
     }
     return response;
   });
@@ -67,14 +72,18 @@ export function createRunnerApp(opts: RunnerOptions): Hono {
   return app;
 }
 
+const positiveInt = (raw: string | undefined, fallback: number): number => {
+  const n = Number.parseInt(raw ?? '', 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
 function buildAudit(env: Record<string, string | undefined>): AuditLog | undefined {
   if ((env.RUNNER_AUDIT ?? '').toLowerCase() === 'off') return undefined;
   const file = env.RUNNER_AUDIT_FILE ?? join(env.DATA_DIR ?? './data', 'audit.jsonl');
-  const days = Number.parseInt(env.RUNNER_AUDIT_RETENTION_DAYS ?? '30', 10);
   return createAuditLog(file, Date.now, {
-    maxLines: Number.parseInt(env.RUNNER_AUDIT_MAX_LINES ?? '20000', 10),
-    maxBytes: Number.parseInt(env.RUNNER_AUDIT_MAX_BYTES ?? String(5 * 1024 * 1024), 10),
-    retentionMs: (Number.isFinite(days) ? days : 30) * 86_400_000,
+    maxLines: positiveInt(env.RUNNER_AUDIT_MAX_LINES, 20_000),
+    maxBytes: positiveInt(env.RUNNER_AUDIT_MAX_BYTES, 5 * 1024 * 1024),
+    retentionMs: positiveInt(env.RUNNER_AUDIT_RETENTION_DAYS, 30) * 86_400_000,
   });
 }
 
@@ -83,9 +92,16 @@ if (isDirectRun) {
   const workspacesRoot = process.env.WORKSPACES_DIR ?? process.cwd();
   const port = Number(process.env.PORT ?? 9000);
   const host = process.env.HOST ?? '127.0.0.1';
-  const secret = (process.env.RUNNER_SHARED_SECRET ?? '').trim() || undefined;
+  const secret = (process.env.RUNNER_SHARED_SECRET ?? '').trim();
+  if (secret.length > 0 && secret.length < 32) {
+    console.error('[runner] RUNNER_SHARED_SECRET must be >= 32 characters'); process.exit(1);
+  }
+  // fail-closed：没有密钥就不启动（loopback-only 的本地调试需显式 RUNNER_ALLOW_NO_AUTH=1）
+  if (secret.length === 0 && process.env.RUNNER_ALLOW_NO_AUTH !== '1') {
+    console.error('[runner] RUNNER_SHARED_SECRET is required (set RUNNER_ALLOW_NO_AUTH=1 only for local debugging)'); process.exit(1);
+  }
   const audit = buildAudit(process.env);
-  const app = createRunnerApp({ env: process.env, workspacesRoot, host, port, ...(secret ? { secret } : {}), ...(audit ? { audit } : {}) });
+  const app = createRunnerApp({ env: process.env, workspacesRoot, host, port, ...(secret.length > 0 ? { secret } : {}), ...(audit ? { audit } : {}) });
   serve({ fetch: app.fetch, port, hostname: host }, (info) => {
     console.log('[runner] ' + new Date().toISOString() + ' listening on ' + host + ':' + info.port + ', root=' + workspacesRoot
       + ', auth=' + (secret ? 'shared-secret' : 'NONE (loopback only!)') + ', audit=' + (audit ? audit.file : 'off'));

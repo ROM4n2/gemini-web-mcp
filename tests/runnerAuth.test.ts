@@ -14,13 +14,20 @@ const tempDir = (): string => {
 };
 afterEach(() => { while (dirs.length > 0) rmSync(dirs.pop() as string, { recursive: true, force: true }); });
 
-const makeApp = (overrides: { secret?: string; auditFile?: string } = {}) => createRunnerApp({
+const throwingAudit = {
+  file: 'unused',
+  append: () => { throw new Error('disk full'); },
+  prune: () => 0,
+};
+
+const makeApp = (overrides: { secret?: string; auditFile?: string; brokenAudit?: boolean } = {}) => createRunnerApp({
   env: {},
   workspacesRoot: tempDir(),
   host: '127.0.0.1',
   port: 0,
   ...(overrides.secret === undefined ? { secret: SECRET } : overrides.secret ? { secret: overrides.secret } : {}),
   ...(overrides.auditFile ? { audit: createAuditLog(overrides.auditFile, Date.now, { maxLines: 100, maxBytes: 100_000, retentionMs: 86_400_000 }) } : {}),
+  ...(overrides.brokenAudit ? { audit: throwingAudit } : {}),
 });
 
 const rpc = (method: string, params?: unknown) => JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) });
@@ -54,6 +61,16 @@ describe('runner shared-secret gate', () => {
   it('works without a secret configured (loopback-only deployments)', async () => {
     const app = makeApp({ secret: '' });
     const res = await app.request('/mcp', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: rpc('tools/list') });
+    expect(res.status).toBe(200);
+  });
+
+  it('still returns 200 when the audit sink throws (auditing must not break the call)', async () => {
+    const app = makeApp({ brokenAudit: true });
+    const res = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', [SECRET_HEADER]: SECRET },
+      body: rpc('tools/call', { name: 'code_read', arguments: { workspace: 'demo', mode: 'list' } }),
+    });
     expect(res.status).toBe(200);
   });
 

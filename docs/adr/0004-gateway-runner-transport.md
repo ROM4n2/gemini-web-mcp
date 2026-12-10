@@ -38,7 +38,10 @@ VPS **宿主** loopback。网关原先运行在 docker bridge 网络（`ports: 1
      background 立即返回，而 `publish_changes` 的 git push 无上界。**GET 的 SSE 长连也受同一上限约束**，
      依赖长连的部署应显式设 `UPSTREAM_TIMEOUT_MS=3600000`；
    - **GET /mcp 保持流式透传**（SSE 增量语义），该路径 body 阶段出错只能表现为流中断，属可接受降级；
-   - 不向上游转发 `authorization`：runner 侧无认证需求，避免把 Bearer 令牌扩散到执行机日志。
+   - 不向上游转发 `authorization`：避免把 Bearer 令牌扩散到执行机日志。
+   - **runner 侧另有认证**（M5）：网关转发时附加 `x-gwm-runner-secret`（timing-safe 比较），
+     runner 未配置密钥时 fail-closed 拒绝启动（仅本机调试可 `RUNNER_ALLOW_NO_AUTH=1`）。
+   - **GET `/mcp` 与 POST 同等鉴权**：两者都会到达执行器，不能一个要令牌一个不要。
 
 ## Alternatives considered
 

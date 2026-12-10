@@ -26,7 +26,10 @@ npm run build
 2. 注册两个计划任务：`gwm-runner`（登录即启动，崩溃 3s 后自 restart 循环）与 `gwm-runner-tunnel`（断线指数退避重连，最长 60s）；
 3. 立即启动并打印 `/healthz` 结果。
 
-卸载：`./scripts/install-local-runner.ps1 -Uninstall`（保留数据与日志）。
+卸载：`./scripts/install-local-runner.ps1 -Uninstall`（保留数据与日志）；
+`-Uninstall -Purge` 会额外删除共享密钥与配置（彻底停用请用这个）。
+
+> runner 未读到密钥会**拒绝启动**（fail-closed），只在本机调试时才用 `RUNNER_ALLOW_NO_AUTH=1`。
 
 ## 启用（VPS，一次）
 
@@ -75,6 +78,8 @@ ssh vps1 'cd /srv/gemini-web-mcp && sed -i "/^UPSTREAM_MCP_URL=/d;/^RUNNER_SHARE
 | 隧道反复重连 | `%LOCALAPPDATA%\gwm\runner-tunnel.log`；确认 VPS 上 `sshd` 允许 forwarding（默认允许 loopback） |
 | 工具报 `sandbox: none` | 正常：Windows 无 bwrap；路径围栏与 env 白名单仍生效 |
 | 想确认某次调用 | `%LOCALAPPDATA%\gwm\audit.jsonl` 最后一行 |
+| 审计写失败（磁盘满/文件被占用） | 日志有 `audit append failed (ignored)`，**工具调用仍成功**（审计是旁路） |
+| Gemini 是否用 GET SSE | 当前 runner 对 GET 返回 405，仅有 POST；若 Gemini 依赖 GET 长连需再评估（M5 已知限制） |
 
 ## 安全须知（必须知道）
 
