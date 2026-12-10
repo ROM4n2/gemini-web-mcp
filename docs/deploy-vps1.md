@@ -126,4 +126,4 @@ ssh vps1 'docker tag gemini-web-mcp:prev gemini-web-mcp:local && cd /srv/gemini-
 2. **回调域名是 `*.googleusercontent.com`**：Google 实际发送 `https://oauth-redirect[-sandbox|-test].googleusercontent.com/{r|a}/user_bound_custom-mcp-<id>`，只放行 `google.com` 会 400，UI 报“服务器拒绝了 Google 重定向网址”。
 3. **token 端点必须接受 `application/x-www-form-urlencoded`**：RFC 6749 标准客户端都这么发，只解析 JSON 会 400，Google 侧报“必须关联账号才能使用此自定义应用”。
 
-成功链路的访问日志特征：`POST /oauth/register 201` → `GET /oauth/authorize 302` → `POST /oauth/token 200` → `POST /mcp 200/202`。
+成功链路的访问日志特征：`POST /oauth/register 201` → `GET /oauth/authorize 302` → `POST /oauth/token 200` → `GET /mcp 200 (text/event-stream)` + `POST /mcp 200/202`。

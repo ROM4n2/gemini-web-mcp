@@ -42,12 +42,14 @@ const openEventStream = (keepAliveMs: number, signal: AbortSignal): ReadableStre
       };
       const push = (chunk: string): void => {
         if (closed) return;
+        // 慢读/不读的客户端：宁可丢 keep-alive 也不无限入队（有界内存）。
+        if ((controller.desiredSize ?? 0) <= 0) return;
         try { controller.enqueue(encoder.encode(chunk)); } catch { stop(); }
       };
       const timer = setInterval(() => push(': keep-alive ' + Date.now().toString() + '\n\n'), keepAliveMs);
+      if (signal.aborted) { stop(); return; }
+      signal.addEventListener('abort', stop, { once: true });
       push(': connected\n\n');
-      if (signal.aborted) stop();
-      else signal.addEventListener('abort', stop, { once: true });
     },
   });
 };

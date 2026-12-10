@@ -46,9 +46,9 @@ D:\Code 里的真实文件、git、powershell、cmd
 3. 浏览器自动打开授权页 → 输入**管理员口令** → 点“允许”。
 4. 回到 Gemini 应直接列出 7 个工具。随便让模型调用一个验证，例如：
    - “列出 D:\Code 下的工作区”（`workspace_sync`）
-   - “在我电脑上运行 hostname”（`shell_exec`）→ 应返回**你本机**的主机名
+   - “在我电脑上运行 hostname”→ `shell_exec`，参数形如 `{mode:'sync', workspace:'gemini-web-mcp', args:['cmd','/c','hostname']}`，应返回**你本机**的主机名
 
-> 授权页的 `/admin/login` 限速 12 次/分钟。连续点重试会短暂回到登录页，等 60 秒即可。
+> 限速：网关内部 `/admin/login` 为 5 次/分钟（nginx 边缘另有 12 次/分钟）。连续点重试会短暂回到登录页，等 60 秒即可。
 
 ## 4. 你会得到 7 个工具
 
@@ -79,12 +79,12 @@ D:\Code 里的真实文件、git、powershell、cmd
    ```
 2. VPS 体检
    ```bash
-   bash scripts/verify-live.sh
+   ssh vps1 'cd /srv/gemini-web-mcp && bash scripts/verify-live.sh'
    ```
-3. 端到端冒烟（临时 client 走完整 OAuth 流程）
+3. 端到端冒烟（在仓库根目录执行；会临时建一个 client 走完整 OAuth 流程）
    ```powershell
    $env:GWM_BASE_URL='https://mcp.xn--my-qc1d4t.world'
-   $env:GWM_ADMIN_PASSWORD = ssh vps1 'cat /root/.gwm-admin-secret'
+   $env:GWM_ADMIN_PASSWORD = ssh vps1 'sed -n "s/^ADMIN_PASSWORD=//p" /root/.gwm-admin-secret'
    node scripts/smoke-upstream.mjs
    ```
 
@@ -98,6 +98,7 @@ D:\Code 里的真实文件、git、powershell、cmd
 | 升级代码 | 本机 `git pull` + `npm run build`，重跑 `install-local-runner.ps1`；VPS 重建镜像并重建 gateway |
 | 轮换管理员口令 | 见 `docs/handoff.md` §8（同时吊销全部会话与令牌） |
 | 轮换 runner 密钥 | 本机用 `-RunnerSecret` 重跑 installer，VPS 同步 `.env` 后 `docker compose up -d --force-recreate gateway` |
+| 长连超时 | 若要在 Gemini 保持长连，VPS `.env` 设 `UPSTREAM_TIMEOUT_MS=3600000`（默认 600000；网关对 GET 流是硬截止） |
 
 ## 8. 停用与回滚
 

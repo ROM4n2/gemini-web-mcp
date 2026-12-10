@@ -20,11 +20,12 @@ const throwingAudit = {
   prune: () => 0,
 };
 
-const makeApp = (overrides: { secret?: string; auditFile?: string; brokenAudit?: boolean } = {}) => createRunnerApp({
+const makeApp = (overrides: { secret?: string; auditFile?: string; brokenAudit?: boolean; sseKeepAliveMs?: number } = {}) => createRunnerApp({
   env: {},
   workspacesRoot: tempDir(),
   host: '127.0.0.1',
   port: 0,
+  ...(overrides.sseKeepAliveMs ? { sseKeepAliveMs: overrides.sseKeepAliveMs } : {}),
   ...(overrides.secret === undefined ? { secret: SECRET } : overrides.secret ? { secret: overrides.secret } : {}),
   ...(overrides.auditFile ? { audit: createAuditLog(overrides.auditFile, Date.now, { maxLines: 100, maxBytes: 100_000, retentionMs: 86_400_000 }) } : {}),
   ...(overrides.brokenAudit ? { audit: throwingAudit } : {}),
@@ -52,6 +53,19 @@ describe('runner shared-secret gate', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type') ?? '').toContain('text/event-stream');
     expect(await readFirstChunk(res.body as ReadableStream<Uint8Array>)).toContain(': connected');
+  });
+
+  it('keeps the SSE channel alive with periodic comment frames', async () => {
+    const app = makeApp({ sseKeepAliveMs: 10 });
+    const res = await app.request('/mcp', { headers: { [SECRET_HEADER]: SECRET, accept: 'text/event-stream' } });
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    const seen: string[] = [];
+    for (let i = 0; i < 5 && !seen.some((s) => s.includes(': keep-alive')); i++) {
+      const { value } = await reader.read();
+      if (value) seen.push(new TextDecoder().decode(value));
+    }
+    await reader.cancel();
+    expect(seen.join('')).toContain(': keep-alive');
   });
 
   it('rejects GET /mcp without the shared secret', async () => {
