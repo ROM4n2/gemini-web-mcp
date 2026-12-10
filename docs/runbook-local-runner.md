@@ -81,7 +81,7 @@ ssh vps1 'cd /srv/gemini-web-mcp && sed -i "/^UPSTREAM_MCP_URL=/d;/^RUNNER_SHARE
 | 工具报 `sandbox: none` | 正常：Windows 无 bwrap；路径围栏与 env 白名单仍生效 |
 | 想确认某次调用 | `%LOCALAPPDATA%\gwm\audit.jsonl` 最后一行 |
 | 审计写失败（磁盘满/文件被占用） | 日志有 `audit append failed (ignored)`，**工具调用仍成功**（审计是旁路） |
-| Gemini 是否用 GET SSE | 当前 runner 对 GET 返回 405，仅有 POST；若 Gemini 依赖 GET 长连需再评估（M5 已知限制） |
+| Gemini 在 initialize 后打开 GET /mcp | 正常：runner 现在返回 `200 text/event-stream`（只发 keep-alive 注释的合规空流），不再是 405 |
 
 ## 安全须知（必须知道）
 
