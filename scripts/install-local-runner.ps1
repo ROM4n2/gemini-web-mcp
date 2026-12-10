@@ -17,7 +17,9 @@ param(
   [int]$AuditMaxLines = 20000,
   [int]$AuditMaxBytes = 5242880,
   [switch]$Uninstall,
-  [switch]$Purge
+  [switch]$Purge,
+  # 默认不给隧道写日志；需要排障时加 -TunnelLog 才会落到 %LOCALAPPDATA%\gwm\runner-tunnel.log
+  [switch]$TunnelLog
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,7 +86,9 @@ $principal = New-ScheduledTaskPrincipal -UserId ($env:USERDOMAIN + '\' + $env:US
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User ($env:USERDOMAIN + '\' + $env:USERNAME)
 
 $runnerAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\runner-start.ps1" -ConfigPath "' + $configPath + '"')
-$tunnelAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\reverse-tunnel.ps1" -VpsHost ' + $VpsHost)
+$tunnelArgs = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\reverse-tunnel.ps1" -VpsHost ' + $VpsHost
+if ($TunnelLog) { $tunnelArgs += ' -LogFile "' + (Join-Path $data 'runner-tunnel.log') + '"' }
+$tunnelAction = New-ScheduledTaskAction -Execute $pwshExe -Argument $tunnelArgs
 
 foreach ($pair in @(@($runnerTask, $runnerAction), @($tunnelTask, $tunnelAction))) {
   $name = $pair[0]
@@ -99,4 +103,4 @@ Start-Sleep -Seconds 3
 $health = try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 ('http://127.0.0.1:' + $Port + '/healthz')).Content } catch { 'unreachable: ' + $_.Exception.Message }
 Write-Host ('runner healthz: ' + $health)
 Write-Host ('audit log: ' + (Join-Path $data 'audit.jsonl') + ' (retention ' + $AuditRetentionDays + 'd / ' + $AuditMaxLines + ' lines / ' + $AuditMaxBytes + 'B)')
-Write-Host ('tunnel log: ' + (Join-Path $data 'runner-tunnel.log'))
+if ($TunnelLog) { Write-Host ('tunnel log: ' + (Join-Path $data 'runner-tunnel.log')) } else { Write-Host 'tunnel log: off (add -TunnelLog to enable)' }
