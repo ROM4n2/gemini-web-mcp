@@ -146,6 +146,10 @@ export function authorizationServerMetadata(publicDomain: string) {
     token_endpoint: `${publicDomain}/oauth/token`,
     registration_endpoint: `${publicDomain}/oauth/register`,
     revoke_endpoint: `${publicDomain}/oauth/revoke`,
+    // Gemini 的 Connected Apps 要求 response_types_supported 明确包含 "code"，
+    // 缺失会导致其平台按别的（Google 内部）流程处理，回调随后在 relay 处失败。
+    response_types_supported: ['code'],
+    response_modes_supported: ['query'],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none'],
     grant_types_supported: ['authorization_code', 'refresh_token'],

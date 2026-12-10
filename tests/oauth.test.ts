@@ -44,6 +44,12 @@ describe('discovery', () => {
     const r = await json('/.well-known/oauth-authorization-server');
     expect((r.body as any).code_challenge_methods_supported).toContain('S256');
   });
+  it('advertises the code response type Gemini requires', async () => {
+    const r = await json('/.well-known/oauth-authorization-server');
+    // Gemini Connected Apps: "response_types_supported Must contain the string code"
+    expect((r.body as any).response_types_supported).toContain('code');
+    expect((r.body as any).response_modes_supported).toContain('query');
+  });
 });
 
 it('rejects /mcp without a bearer token and points at the metadata', async () => {
