@@ -49,6 +49,25 @@
 - 验收：`GWM_BASE_URL=https://mcp.<domain> GWM_ADMIN_PASSWORD=... node scripts/smoke-upstream.mjs`
   （发现→DCR→授权→token→tools/list→tools/call→refresh 全链路）。
 
+## 启用本机执行（M5，ADR 0004）
+
+前置：本机已按 `docs/runbook-local-runner.md` 安装并跑起 runner + 隧道；VPS 上中继已装且 `ufw` 规则存在。
+
+```bash
+# .env 追加两键（幂等）
+ssh vps1 'cd /srv/gemini-web-mcp && grep -q "^UPSTREAM_MCP_URL=" .env || cat >> .env <<EOF
+UPSTREAM_MCP_URL=http://172.30.0.1:9000
+RUNNER_SHARED_SECRET=<32+ 字符，与本机 secret.txt 一致>
+EOF'
+ssh vps1 'cd /srv/gemini-web-mcp && docker compose up -d --force-recreate gateway'
+```
+
+回滚（删除两键并重建，无需重建镜像）：
+
+```bash
+ssh vps1 'cd /srv/gemini-web-mcp && sed -i "/^UPSTREAM_MCP_URL=/d;/^RUNNER_SHARED_SECRET=/d" .env && docker compose up -d --force-recreate gateway'
+```
+
 ## 更新部署（含回滚锚点）
 
 ```bash

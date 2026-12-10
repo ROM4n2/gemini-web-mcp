@@ -21,6 +21,7 @@ export type AppDeps = {
   readonly limits?: Partial<LimitConfig>;
   readonly upstreamMcpUrl?: string;
   readonly upstreamTimeoutMs?: number;
+  readonly runnerSharedSecret?: string;
   readonly ctx: ToolContext;
   readonly store?: ReturnType<typeof createOAuthStore>;
 };
@@ -192,6 +193,7 @@ export function createApp(deps: AppDeps): Hono {
     };
     const sessionId = c.req.header('mcp-session-id');
     if (sessionId) headers['mcp-session-id'] = sessionId;
+    if (deps.runnerSharedSecret) headers['x-gwm-runner-secret'] = deps.runnerSharedSecret;
     const timeoutMs = deps.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
     let up: Response;
     try {
@@ -216,9 +218,8 @@ export function createApp(deps: AppDeps): Hono {
     }
   };
 
-  app.get('/mcp', (c) => forwardUpstream(c, 'GET'));
-
-  app.post('/mcp', async (c) => {
+  /** 统一鉴权 + Origin 校验 + 限速：GET 与 POST 一视同仁（GET 也直达 runner，不能裸奔）。 */
+  const gateMcp = (c: Context): Response | ReturnType<typeof store.verifyAccess> => {
     const blocked = limited(c, L.mcpPerMinute, L.mcpBurst);
     if (blocked) return blocked;
     const origin = c.req.header('origin');
@@ -229,13 +230,23 @@ export function createApp(deps: AppDeps): Hono {
       c.header('WWW-Authenticate', `Bearer resource_metadata="${deps.publicDomain}/.well-known/oauth-protected-resource"`);
       return c.json({ error: 'unauthorized' }, 401);
     }
-    let record;
     try {
-      record = store.verifyAccess(token, deps.publicDomain);
+      return store.verifyAccess(token, deps.publicDomain);
     } catch {
       c.header('WWW-Authenticate', 'Bearer error="invalid_token"');
       return c.json({ error: 'invalid_token' }, 401);
     }
+  };
+
+  app.get('/mcp', async (c) => {
+    const gated = gateMcp(c);
+    if (gated instanceof Response) return gated;
+    return forwardUpstream(c, 'GET');
+  });
+
+  app.post('/mcp', async (c) => {
+    const record = gateMcp(c);
+    if (record instanceof Response) return record;
     const body = await safeBody(c);
     const denial = authorizeCall(body, record, store);
     if (denial) return c.json({ error: denial.error }, denial.status);
