@@ -71,6 +71,12 @@ describe('audit log retention', () => {
     expect(big.startsWith('len=')).toBe(true);
   });
 
+  it('scrubs tokens embedded in free text (argv)', () => {
+    const summary = summarizeArgs(['curl', '-H', 'Authorization: Bearer ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456', 'https://example.com']);
+    expect(summary).not.toContain('ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456');
+    expect(summary).toContain('curl');
+  });
+
   it('redacts credential-looking keys before logging', () => {
     const summary = summarizeArgs({ token: 'ghp_should_not_appear', nested: { password: 'hunter2', file: 'a.ts' }, args: ['ok'] });
     expect(summary).not.toContain('ghp_should_not_appear');

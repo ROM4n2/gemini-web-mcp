@@ -26,6 +26,8 @@ npm run build
 2. 注册两个计划任务：`gwm-runner`（登录即启动，崩溃 3s 后自 restart 循环）与 `gwm-runner-tunnel`（断线指数退避重连，最长 60s）；
 3. 立即启动并打印 `/healthz` 结果。
 
+升级：代码更新后 `npm run build` 并**重跑一次 installer**（它会刷新 `config.json` 里的 node/pwsh 绝对路径）；
+
 卸载：`./scripts/install-local-runner.ps1 -Uninstall`（保留数据与日志）；
 `-Uninstall -Purge` 会额外删除共享密钥与配置（彻底停用请用这个）。
 

@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { scrubSecrets } from './privacy.js';
 
 /**
  * 追加式 JSONL 审计日志，带“自动清理最旧记录”的保留策略：
@@ -77,8 +78,12 @@ export function redactArgs(value: unknown): unknown {
   return value;
 }
 
-/** 参数摘要：脱敏后只留长度与首 200 字符，避免把大块代码/疑似密钥写进审计。 */
+/**
+ * 参数摘要：先按键名脱敏，再对自由文本做模式擦除（Bearer/ghp_/AKIA/sk- 等），
+ * 最后只留长度与首 200 字符 —— 避免把大块代码或藏在 argv 里的令牌写进审计。
+ */
 export function summarizeArgs(args: unknown): string {
-  const text = JSON.stringify(redactArgs(args ?? {}));
+  const full = JSON.stringify(redactArgs(args ?? {}));
+  const text = scrubSecrets(full);
   return 'len=' + text.length + ' ' + text.slice(0, 200);
 }
