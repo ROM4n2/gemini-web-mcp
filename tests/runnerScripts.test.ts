@@ -3,20 +3,25 @@ import { describe, expect, it } from 'vitest';
 
 const read = (rel: string): string => readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
 
+const between = (text: string, from: string, to: string): string => {
+  const a = text.indexOf(from);
+  const b = text.indexOf(to);
+  return a >= 0 && b > a ? text.slice(a, b) : '';
+};
+
 describe('runner scripts survive console-level termination (M7)', () => {
   const start = read('scripts/runner-start.ps1');
   const installer = read('scripts/install-local-runner.ps1');
   const guard = read('scripts/runner-guard.ps1');
 
-  it('launches node detached from the supervisor console so Ctrl+C cannot kill it', () => {
-    // 直接 & 调用会共享控制台进程组，控制台事件（0xC000013A）会连 node 一起带走。
+  it('launches node detached from the supervisor console', () => {
     expect(start).not.toMatch(/&\s+\$config\.nodeExe/);
     expect(start).toMatch(/Start-Process/);
     expect(start).toMatch(/-PassThru/);
     expect(start).toMatch(/\.WaitForExit\(\)/);
   });
 
-  it('quotes the script path passed to node (paths with spaces would break otherwise)', () => {
+  it('quotes the script path passed to node', () => {
     expect(start).toContain("-ArgumentList ('\"' + $runnerJs + '\"')");
   });
 
@@ -28,42 +33,49 @@ describe('runner scripts survive console-level termination (M7)', () => {
     expect(out).not.toBe(err);
   });
 
-  it('refuses to start a second instance when the port is already served', () => {
-    expect(start).toMatch(/Get-NetTCPConnection/);
-    expect(start).toMatch(/already served by another runner/);
+  it('waits (not exits) when the port is already served, so the task never lands in a restart loop', () => {
+    const busy = between(start, 'port {1} already served', 'continue');
+    expect(busy).toContain('waiting to take over');
+    expect(busy).toContain('Start-Sleep -Seconds 10');
+    expect(busy).not.toMatch(/exit 1/);
   });
 
-  it('registers watchdogs that call a standalone guard script', () => {
+  it('registers watchdogs that call the guard script with the configured port', () => {
     expect(installer).toMatch(/gwm-runner-guard/);
     expect(installer).toMatch(/gwm-runner-tunnel-guard/);
     expect(installer).toMatch(/-RepetitionInterval/);
-    // -Command 内嵌引号会被命令行解析吞掉（曾导致 guard 每次 exit=1）
     expect(installer).toMatch(/runner-guard\.ps1" -TaskName/);
+    expect(installer).toMatch(/-HealthUrl "http:\/\/127\.0\.0\.1:' \+ \$Port/);
     expect(installer).not.toMatch(/-Command "[^"]*-Filter/);
   });
 
-  it('checks the node process before the task state, and probes health', () => {
+  it('guard restores supervision, trusts health, and only kills a stuck node', () => {
     const nodeCheck = guard.indexOf('Get-CimInstance Win32_Process');
-    const stateCheck = guard.indexOf("State -ne 'Running'");
+    const stateCheck = guard.indexOf("$task.State -ne 'Running'");
+    const healthCall = guard.indexOf('if (Test-Health)');
+    const kill = guard.indexOf('Stop-Process');
     expect(nodeCheck).toBeGreaterThan(-1);
     expect(stateCheck).toBeGreaterThan(nodeCheck);
-    expect(guard).toMatch(/healthz/);
-    expect(guard).toMatch(/Stop-ScheduledTask/);
+    expect(healthCall).toBeGreaterThan(stateCheck);
+    expect(kill).toBeGreaterThan(healthCall);
+    expect(guard).toMatch(/healthy -> nothing to do/);
+    // 只杀 node 由 supervisor 重新拉起，不再 Stop/Start 任务（那样会打断等待中的 supervisor）
+    expect(guard).not.toMatch(/Stop-ScheduledTask/);
   });
 
-  it('uninstall removes all four tasks and kills stale supervisors', () => {
-    const line = /foreach \(\$t in @\(([^)]*)\)\)/.exec(installer)?.[1] ?? '';
-    expect(line).toMatch(/\$runnerTask/);
-    expect(line).toMatch(/\$tunnelTask/);
-    expect(line).toMatch(/\$runnerGuard/);
-    expect(line).toMatch(/\$tunnelGuard/);
-    expect(installer).toMatch(/runner-start\.ps1/);
+  it('uninstall removes all four tasks and kills stale supervisors inside that branch', () => {
+    const branch = between(installer, 'if ($Uninstall) {', 'exit 0');
+    for (const name of ['$runnerTask', '$tunnelTask', '$runnerGuard', '$tunnelGuard']) {
+      expect(branch).toContain(name);
+    }
+    expect(branch).toMatch(/runner-start\.ps1/);
+    expect(branch).toMatch(/Stop-Process/);
   });
 
-  it('clears stale supervisors and nodes before registering tasks', () => {
-    const killIdx = installer.indexOf('Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue');
-    const registerIdx = installer.indexOf('Register-ScheduledTask -TaskName $name');
-    expect(killIdx).toBeGreaterThan(-1);
-    expect(registerIdx).toBeGreaterThan(killIdx);
+  it('clears stale instances before the registration block', () => {
+    const block = between(installer, '# 注册前先清掉旧实例', 'Register-ScheduledTask -TaskName $name');
+    expect(block).toMatch(/runner-start\.ps1/);
+    expect(block).toMatch(/Stop-Process/);
+    expect(block).toMatch(/Get-NetTCPConnection/);
   });
 });

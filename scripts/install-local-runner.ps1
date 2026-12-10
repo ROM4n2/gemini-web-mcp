@@ -116,7 +116,7 @@ foreach ($pair in @(@($runnerTask, $runnerAction), @($tunnelTask, $tunnelAction)
 $guardSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
 $guardTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
 # 守护逻辑放在独立 .ps1 里用 -File 调用，避免 -Command 内嵌引号被命令行解析吞掉（曾导致 guard 每次 exit=1）。
-$runnerGuardAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\runner-guard.ps1" -TaskName "' + $runnerTask + '"')
+$runnerGuardAction = New-ScheduledTaskAction -Execute $pwshExe -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $repo + '\scripts\runner-guard.ps1" -TaskName "' + $runnerTask + '" -HealthUrl "http://127.0.0.1:' + $Port + '/healthz"')
 $tunnelGuardCmd = 'if ((Get-ScheduledTask -TaskName ''gwm-runner-tunnel'').State -ne ''Running'') { Start-ScheduledTask -TaskName ''gwm-runner-tunnel'' }'
 foreach ($guard in @(@($runnerGuard, $null), @($tunnelGuard, $tunnelGuardCmd))) {
   $guardName = $guard[0]

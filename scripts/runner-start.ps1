@@ -30,12 +30,17 @@ Set-Location $config.repoDir
 $outTmp = Join-Path $config.dataDir 'runner.out.tmp'
 $errTmp = Join-Path $config.dataDir 'runner.err.tmp'
 $failures = 0
+$lastBusyLog = (Get-Date).AddMinutes(-10)
 while ($true) {
-  # 单实例：每轮启动前查端口。若已被别的 runner 占用，说明本实例是多余的（例如安装时残留的孤儿），
-  # 直接退出，避免“每 3s spawn 一个必然 EADDRINUSE 的 node”这种 churn。
+  # 单实例：端口已被别的 runner 占用时**不要退出**（退出会让任务停在 Ready、guard 每 5 分钟再拉一个注定失败的实例）。
+  # 保持存活并等待：占用者一旦消失，本 supervisor 立刻接管。
   if (Get-NetTCPConnection -State Listen -LocalPort ([int]$config.port) -ErrorAction SilentlyContinue) {
-    Add-Content -Path $log -Value ('{0} FATAL port {1} already served by another runner — this supervisor exits' -f (Get-Date -Format o), $config.port)
-    exit 1
+    if (((Get-Date) - $lastBusyLog).TotalMinutes -ge 1) {
+      $lastBusyLog = Get-Date
+      Add-Content -Path $log -Value ('{0} port {1} already served by another runner — waiting to take over' -f (Get-Date -Format o), $config.port)
+    }
+    Start-Sleep -Seconds 10
+    continue
   }
   $startedAt = Get-Date
   try {
